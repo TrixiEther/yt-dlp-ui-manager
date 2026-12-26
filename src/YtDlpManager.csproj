@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.4.1</Version>
+    <AssemblyName>yt-dlp-ui-manager</AssemblyName>
+    <RootNamespace>YtDlpManager</RootNamespace>
+    <Product>yt-dlp-ui-manager</Product>
+    <AssemblyTitle>yt-dlp-ui-manager</AssemblyTitle>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <ApplicationIcon>App.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PrototypeChecks" />
+    <Resource Include="App.ico" />
+    <Resource Include="Mascot.png" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+  </ItemGroup>
+</Project>

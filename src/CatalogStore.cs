@@ -1,0 +1,279 @@
+using Microsoft.Data.Sqlite;
+using System.IO;
+using System.Text;
+
+namespace YtDlpManager;
+
+internal record VideoResults(List<Video> Rows, int Total);
+internal record ChannelState(bool Complete, bool HasPlaylists, DateTimeOffset? Updated);
+
+internal sealed partial class CatalogStore
+{
+    readonly string connectionString;
+
+    public CatalogStore(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(directory, "catalog.db"),
+            ForeignKeys = true,
+            DefaultTimeout = 5
+        }.ToString();
+    }
+
+    SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        return connection;
+    }
+
+    static SqliteCommand Command(SqliteConnection db, string sql, params (string Name, object? Value)[] values)
+    {
+        var command = db.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command;
+    }
+
+    static SqliteCommand Command(SqliteTransaction tx, string sql, params (string Name, object? Value)[] values)
+    {
+        var command = Command(tx.Connection!, sql, values);
+        command.Transaction = tx;
+        return command;
+    }
+
+    static void Execute(SqliteTransaction db, string sql, params (string Name, object? Value)[] values)
+    {
+        using var command = Command(db, sql, values);
+        command.ExecuteNonQuery();
+    }
+
+    // Only the first transaction imports the JSON list. Removed channels must not reappear.
+    public void Initialize(IEnumerable<Channel> legacy)
+    {
+        using var db = Open();
+        using (var wal = Command(db, "PRAGMA journal_mode=WAL;")) wal.ExecuteNonQuery();
+        using var tx = db.BeginTransaction();
+        using var version = Command(tx, "PRAGMA user_version;");
+        var current = (long)version.ExecuteScalar()!;
+        if (current > 2) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current == 0)
+        {
+            Execute(tx, """
+                CREATE TABLE Channels (
+                    Id TEXT PRIMARY KEY, Name TEXT NOT NULL, Avatar TEXT,
+                    Complete INTEGER NOT NULL DEFAULT 0, Updated INTEGER, PlaylistsUpdated INTEGER
+                );
+                CREATE TABLE Playlists (
+                    ChannelId TEXT NOT NULL REFERENCES Channels(Id) ON DELETE CASCADE,
+                    Id TEXT NOT NULL, Title TEXT NOT NULL, Thumbnail TEXT, Position INTEGER NOT NULL,
+                    Updated INTEGER, PRIMARY KEY(ChannelId, Id)
+                );
+                CREATE TABLE Videos (
+                    Id TEXT PRIMARY KEY, Title TEXT NOT NULL, Seconds INTEGER, Thumbnail TEXT, Views INTEGER,
+                    LiveStatus TEXT, Author TEXT, SearchText TEXT NOT NULL
+                );
+                CREATE TABLE VideoLinks (
+                    ChannelId TEXT NOT NULL REFERENCES Channels(Id) ON DELETE CASCADE,
+                    PlaylistId TEXT, VideoId TEXT NOT NULL REFERENCES Videos(Id) ON DELETE CASCADE,
+                    Position INTEGER NOT NULL,
+                    FOREIGN KEY(ChannelId, PlaylistId) REFERENCES Playlists(ChannelId, Id) ON DELETE CASCADE
+                );
+                CREATE UNIQUE INDEX UniqueVideo ON VideoLinks(ChannelId, IFNULL(PlaylistId,''), VideoId);
+                CREATE INDEX SourceOrder ON VideoLinks(ChannelId, PlaylistId, Position);
+                CREATE INDEX LinkedVideos ON VideoLinks(VideoId);
+                PRAGMA user_version=1;
+                """);
+            foreach (var channel in legacy) UpsertChannel(tx, channel);
+        }
+        if (current < 2) CreateDownloads(tx);
+        tx.Commit();
+    }
+
+    public List<Channel> Channels()
+    {
+        using var db = Open();
+        using var command = Command(db, "SELECT Id,Name,Avatar FROM Channels ORDER BY rowid");
+        using var reader = command.ExecuteReader();
+        var result = new List<Channel>();
+        while (reader.Read()) result.Add(new(reader.GetString(0), reader.GetString(1), reader[2] as string));
+        return result;
+    }
+
+    public ChannelState State(string channelId)
+    {
+        using var db = Open();
+        using var command = Command(db, "SELECT Complete,PlaylistsUpdated,Updated FROM Channels WHERE Id=$id", ("$id", channelId));
+        using var r = command.ExecuteReader();
+        if (!r.Read()) throw new InvalidDataException("Канал отсутствует в каталоге.");
+        return new(r.GetBoolean(0), !r.IsDBNull(1), r.IsDBNull(2) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(2)));
+    }
+
+    static void UpsertChannel(SqliteTransaction db, Channel channel) =>
+        Execute(db, """
+            INSERT INTO Channels(Id,Name,Avatar) VALUES($id,$name,$avatar)
+            ON CONFLICT(Id) DO UPDATE SET Name=excluded.Name, Avatar=COALESCE(excluded.Avatar,Channels.Avatar)
+            """, ("$id", channel.Id), ("$name", channel.Name), ("$avatar", channel.Avatar));
+
+    public void Remove(string channelId)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        Execute(tx, "DELETE FROM Channels WHERE Id=$id", ("$id", channelId));
+        RemoveOrphans(tx);
+        tx.Commit();
+    }
+
+    static void RemoveOrphans(SqliteTransaction db) =>
+        Execute(db, "DELETE FROM Videos WHERE NOT EXISTS (SELECT 1 FROM VideoLinks WHERE VideoId=Videos.Id)");
+
+    public List<Playlist> Playlists(string channelId)
+    {
+        using var db = Open();
+        using var command = Command(db, """
+            SELECT p.Id, p.Title, p.Thumbnail,
+                CASE WHEN p.Updated IS NOT NULL THEN
+                   (SELECT COUNT(*) FROM VideoLinks WHERE ChannelId=p.ChannelId AND PlaylistId=p.Id) END
+            FROM Playlists p WHERE p.ChannelId=$id ORDER BY p.Position
+            """, ("$id", channelId));
+        using var r = command.ExecuteReader();
+        var result = new List<Playlist>();
+        while (r.Read()) result.Add(new(r.GetString(0), r.GetString(1), r[2] as string, r.IsDBNull(3) ? null : r.GetInt32(3)));
+        return result;
+    }
+
+    public void SavePlaylists(string channelId, IReadOnlyList<Playlist> playlists, CancellationToken token)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        Execute(tx, "UPDATE Playlists SET Position=-1 WHERE ChannelId=$id", ("$id", channelId));
+        for (int i = 0; i < playlists.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var p = playlists[i];
+            Execute(tx, """
+                INSERT INTO Playlists(ChannelId,Id,Title,Thumbnail,Position) VALUES($channel,$id,$title,$image,$position)
+                ON CONFLICT(ChannelId,Id) DO UPDATE SET Title=excluded.Title, Position=excluded.Position,
+                    Thumbnail=COALESCE(excluded.Thumbnail,Playlists.Thumbnail)
+                """, ("$channel", channelId), ("$id", p.Id), ("$title", p.Title), ("$image", p.Thumbnail), ("$position", i));
+        }
+        Execute(tx, "DELETE FROM Playlists WHERE ChannelId=$id AND Position=-1", ("$id", channelId));
+        Execute(tx, "UPDATE Channels SET PlaylistsUpdated=unixepoch() WHERE Id=$id", ("$id", channelId));
+        RemoveOrphans(tx);
+        token.ThrowIfCancellationRequested();
+        tx.Commit();
+    }
+
+    public void SavePage(Page page, CancellationToken token)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        UpsertChannel(tx, page.Channel);
+        WriteVideos(tx, page.Channel, null, page.Videos, !page.HasMore, token);
+        tx.Commit();
+    }
+
+    public void ReplaceVideos(Channel channel, Playlist? playlist, IReadOnlyList<Video> videos, CancellationToken token)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        WriteVideos(tx, channel, playlist, videos, true, token);
+        tx.Commit();
+    }
+
+    static void WriteVideos(SqliteTransaction db, Channel channel, Playlist? playlist,
+        IReadOnlyList<Video> videos, bool complete, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        // Keep older rows searchable until we have a successful complete scan.
+        if (complete)
+            Execute(db, "DELETE FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS $playlist",
+                ("$channel", channel.Id), ("$playlist", playlist?.Id));
+        else
+            Execute(db, "UPDATE VideoLinks SET Position=Position+$n WHERE ChannelId=$channel AND PlaylistId IS NULL",
+                ("$channel", channel.Id), ("$n", videos.Count));
+
+        using var upsert = Command(db, """
+            INSERT INTO Videos(Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,SearchText)
+            VALUES($id,$title,$seconds,$image,$views,$live,$author,$search)
+            ON CONFLICT(Id) DO UPDATE SET Title=excluded.Title, Seconds=COALESCE(excluded.Seconds,Videos.Seconds),
+                Thumbnail=COALESCE(excluded.Thumbnail,Videos.Thumbnail), Views=COALESCE(excluded.Views,Videos.Views),
+                LiveStatus=excluded.LiveStatus, Author=COALESCE(excluded.Author,Videos.Author),
+                SearchText=CASE WHEN excluded.Author IS NULL AND Videos.Author IS NOT NULL
+                    THEN excluded.SearchText || ' ' || normalize_author(Videos.Author) ELSE excluded.SearchText END
+            """);
+        db.Connection!.CreateFunction<string, string>("normalize_author", Normalize);
+        foreach (var name in new[] { "$id", "$title", "$seconds", "$image", "$views", "$live", "$author", "$search" })
+            upsert.Parameters.AddWithValue(name, DBNull.Value);
+        using var link = Command(db, """
+            INSERT OR REPLACE INTO VideoLinks(ChannelId,PlaylistId,VideoId,Position) VALUES($channel,$playlist,$id,$pos)
+            """, ("$channel", channel.Id), ("$playlist", playlist?.Id), ("$id", ""), ("$pos", 0));
+        int position = 0;
+        foreach (var v in videos.DistinctBy(v => v.Id))
+        {
+            token.ThrowIfCancellationRequested();
+            var author = v.Author ?? (playlist == null ? channel.Name : null);
+            upsert.Parameters["$id"].Value = v.Id;
+            upsert.Parameters["$title"].Value = v.Title;
+            upsert.Parameters["$seconds"].Value = (object?)v.Seconds ?? DBNull.Value;
+            upsert.Parameters["$image"].Value = (object?)v.Thumbnail ?? DBNull.Value;
+            upsert.Parameters["$views"].Value = (object?)v.Views ?? DBNull.Value;
+            upsert.Parameters["$live"].Value = (object?)v.LiveStatus ?? DBNull.Value;
+            upsert.Parameters["$author"].Value = (object?)author ?? DBNull.Value;
+            upsert.Parameters["$search"].Value = Normalize($"{v.Title} {author} {v.Id}");
+            upsert.ExecuteNonQuery();
+            link.Parameters["$id"].Value = v.Id;
+            link.Parameters["$pos"].Value = position++;
+            link.ExecuteNonQuery();
+        }
+
+        if (playlist == null)
+            Execute(db, "UPDATE Channels SET Updated=unixepoch(),Complete=$complete WHERE Id=$channel",
+                ("$complete", complete), ("$channel", channel.Id));
+        else
+            Execute(db, "UPDATE Playlists SET Updated=unixepoch() WHERE ChannelId=$channel AND Id=$playlist",
+                ("$channel", channel.Id), ("$playlist", playlist.Id));
+        if (complete) RemoveOrphans(db);
+        token.ThrowIfCancellationRequested();
+    }
+
+    static string Normalize(string text) => text.Normalize(NormalizationForm.FormKC).ToUpperInvariant().Replace('Ё', 'Е');
+
+    public VideoResults Search(string? channelId, string? playlistId, string query, int limit)
+    {
+        using var db = Open();
+        using var command = Command(db, "", ("$limit", limit));
+        var sql = new StringBuilder("""
+            SELECT v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,COUNT(*) OVER()
+            FROM Videos v
+            """);
+        if (channelId != null)
+        {
+            sql.Append(" JOIN VideoLinks l ON l.VideoId=v.Id WHERE l.ChannelId=$channel AND l.PlaylistId IS $playlist");
+            command.Parameters.AddWithValue("$channel", channelId);
+            command.Parameters.AddWithValue("$playlist", (object?)playlistId ?? DBNull.Value);
+        }
+        else sql.Append(" WHERE 1");
+        int i = 0;
+        foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
+        {
+            var parameter = "$word" + i++;
+            sql.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
+            command.Parameters.AddWithValue(parameter, word);
+        }
+        sql.Append(channelId == null ? " ORDER BY v.rowid LIMIT $limit" : " ORDER BY l.Position LIMIT $limit");
+        command.CommandText = sql.ToString();
+        using var r = command.ExecuteReader();
+        var videos = new List<Video>();
+        int total = 0;
+        while (r.Read())
+        {
+            total = r.GetInt32(7);
+            videos.Add(new(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string,
+                r[4] as long?, r[5] as string, r[6] as string));
+        }
+        return new VideoResults(videos, total);
+    }
+}

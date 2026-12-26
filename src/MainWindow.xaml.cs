@@ -1,0 +1,558 @@
+using Microsoft.Win32;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Shapes;
+using Path = System.IO.Path;
+
+namespace YtDlpManager;
+
+public partial class MainWindow : Window
+{
+    readonly ObservableCollection<Channel> channels = [];
+    readonly ObservableCollection<Video> videos = [];
+    readonly Thumbnails thumbnails;
+    readonly CatalogStore store = null!;
+    readonly System.Windows.Threading.DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    CatalogIndexer? indexer;
+    Playlist? currentPlaylist;
+    bool listingPlaylists, rendering, storageReady, closed;
+    YtDlp? engine;
+    CancellationTokenSource? operation;
+    bool updatingChannels, closeAfterCancel, stoppingQueue;
+    readonly string settingsFile;
+    readonly WindowTheme theme;
+    readonly string? settingsWarning;
+    int limit = YouTube.PageSize;
+    string? completedPath;
+
+    Channel? SelectedChannel => Channels.SelectedItem as Channel;
+    Video? SelectedVideo => Videos.SelectedItem as Video;
+
+    public MainWindow() : this(Preferences.DefaultFile) { }
+
+    internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null)
+    {
+        this.settingsFile = settingsFile;
+        var directory = Path.GetDirectoryName(settingsFile)!;
+        thumbnails = new Thumbnails(Path.Combine(directory, "images"));
+        InitializeComponent();
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        Channels.ItemsSource = channels;
+        Videos.ItemsSource = videos;
+        theme = new WindowTheme(this, systemIsDark);
+        Preferences settings;
+        try { settings = Preferences.Load(settingsFile); }
+        catch (Exception ex)
+        {
+            settingsWarning = ex.Message;
+            // Don't replace an unreadable user configuration with empty settings.
+            if (File.Exists(settingsFile))
+            {
+                try { File.Copy(settingsFile, settingsFile + ".invalid-" + DateTime.UtcNow.Ticks); }
+                catch (Exception backupError)
+                {
+                    settingsWarning += Environment.NewLine + backupError.Message;
+                    return;
+                }
+            }
+            settings = Preferences.Empty();
+        }
+        var choice = settings.Theme switch
+        {
+            Appearance.Light => LightChoice,
+            Appearance.Dark => DarkChoice,
+            Appearance.Original => OriginalChoice,
+            _ => SystemChoice
+        };
+        theme.Apply((Appearance)choice.Tag);
+        choice.IsChecked = true;
+        Folder.Text = settings.Folder;
+        Transfers.Images = thumbnails;
+        Transfers.Requested += TransferAction;
+        searchDelay.Tick += (_, _) => { searchDelay.Stop(); RenderCatalog(); };
+        try
+        {
+            store = new CatalogStore(directory);
+            if (settings.Channels is { Count: > 0 } && !File.Exists(settingsFile + ".v02.bak"))
+                File.Copy(settingsFile, settingsFile + ".v02.bak");
+            store.Initialize(settings.Channels ?? []);
+            foreach (var channel in store.Channels()) channels.Add(channel);
+            storageReady = true;
+            var selected = settings.SelectedId == "*" ? null :
+                channels.FirstOrDefault(c => c.Id == settings.SelectedId) ?? channels.FirstOrDefault();
+            SelectChannel(selected);
+            if (settings.Channels != null) Save();
+        }
+        catch (Exception ex)
+        {
+            storageReady = false;
+            settingsWarning = "Не удалось открыть локальный каталог. " + ex.Message;
+        }
+    }
+
+    void Theme_Checked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton { Tag: Appearance choice } || theme.Choice == choice) return;
+        theme.Apply(choice);
+        Save();
+    }
+
+    async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (settingsWarning != null)
+            MessageBox.Show(this, settingsWarning, "Локальные данные", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (!storageReady)
+        {
+            DownloadsButton.IsEnabled = ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = AllVideosButton.IsEnabled = false;
+            SetStatus(settingsWarning ?? "Каталог недоступен.", true);
+            return;
+        }
+
+        await RunAsync("Проверка yt-dlp…", async token =>
+        {
+            var client = new YtDlp();
+            var version = await client.VersionAsync(token);
+            engine = client;
+            EngineLabel.Text = "yt-dlp  " + version;
+            EngineDot.SetResourceReference(Shape.FillProperty, "Ink");
+            SetStatus("Выберите канал и видео для загрузки.");
+        }, cancellable: false);
+        if (engine == null)
+        {
+            EngineDot.SetResourceReference(Shape.FillProperty, "Error");
+            EngineLabel.Text = "yt-dlp недоступен";
+        }
+        else if (!closeAfterCancel)
+        {
+            indexer = new CatalogIndexer(store, engine);
+            indexer.Progress += message =>
+            {
+                IndexPanel.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                IndexLabel.Text = message;
+            };
+            indexer.Changed += IndexChanged;
+            indexer.Failed += message => { if (!closed && operation == null) SetStatus(message, true); };
+            foreach (var channel in channels.ToArray())
+            {
+                var state = store.State(channel.Id);
+                if (!state.Complete || !state.HasPlaylists) _ = indexer.EnqueueAsync(channel);
+            }
+            if (channels.Count == 0) ChannelInput.Focus();
+            else SetStatus("Локальный каталог открыт.");
+        }
+        if (!closeAfterCancel) StartDownloads();
+    }
+
+    async void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (stoppingQueue) { e.Cancel = true; return; }
+        if (queue?.Current != null && !closeAfterCancel && MessageBox.Show(this,
+                "Приостановить загрузку и закрыть приложение? Задания сохранятся в очереди.",
+                "Загрузка не завершена", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+        if (operation != null)
+        {
+            e.Cancel = true;
+            closeAfterCancel = true;
+            operation.Cancel();
+            return;
+        }
+        if (queue != null && !queue.Idle.IsCompleted)
+        {
+            e.Cancel = true;
+            stoppingQueue = true;
+            IsEnabled = false;
+            try { await queue.StopAsync(); }
+            finally
+            {
+                stoppingQueue = false;
+                _ = Dispatcher.InvokeAsync(Close);
+            }
+            return;
+        }
+        scan?.Cancel();
+        queue?.Dispose();
+        closed = true;
+        searchDelay.Stop();
+        indexer?.CancelAll();
+        Save();
+    }
+
+    void Save()
+    {
+        if (!storageReady) return;
+        try { new Preferences(null, SelectedChannel?.Id ?? "*", Folder.Text.Trim(), theme.Choice).Save(settingsFile); }
+        catch (Exception ex) { SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
+    }
+
+    void SelectChannel(Channel? channel)
+    {
+        ShowLibrary();
+        updatingChannels = true;
+        Channels.SelectedItem = channel;
+        if (channel != null) Channels.ScrollIntoView(channel);
+        updatingChannels = false;
+        ChannelCount.Text = channels.Count.ToString();
+        NoChannels.Visibility = Welcome.Visibility = channels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Catalog.Visibility = channels.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        AllVideosButton.SetResourceReference(BackgroundProperty, channel == null ? "Soft" : "Sidebar");
+        ChannelTabs.Visibility = channel == null ? Visibility.Collapsed : Visibility.Visible;
+        ShowSection(false);
+    }
+
+    void ShowSection(bool playlists, Playlist? playlist = null)
+    {
+        listingPlaylists = playlists && playlist == null;
+        currentPlaylist = playlist;
+        VideosTab.IsChecked = !playlists;
+        PlaylistsTab.IsChecked = playlists;
+        PlaylistBack.Visibility = playlist != null ? Visibility.Visible : Visibility.Collapsed;
+        ChannelTitle.Text = playlist?.Title ?? SelectedChannel?.Name ?? "Все видео";
+        SearchBox.Tag = listingPlaylists ? "Поиск плейлистов" : "Поиск по названию или автору";
+        SearchBox.Clear();
+        searchDelay.Stop();
+        limit = YouTube.PageSize;
+        RenderCatalog();
+    }
+
+    void IndexChanged(string id)
+    {
+        if (closed) return;
+        var old = channels.FirstOrDefault(c => c.Id == id);
+        if (old == null) return;
+        var selected = SelectedChannel;
+        var channel = store.Channels().Single(c => c.Id == id);
+        if (channel != old)
+        {
+            updatingChannels = true;
+            channels[channels.IndexOf(old)] = channel;
+            if (selected == old) Channels.SelectedItem = channel;
+            updatingChannels = false;
+            if (selected == old && currentPlaylist == null) ChannelTitle.Text = channel.Name;
+        }
+        if (selected == null || (selected == old && currentPlaylist == null)) RenderCatalog(preserve: true);
+    }
+
+    void RenderCatalog(bool preserve = false, bool more = false)
+    {
+        if (!storageReady || rendering) return;
+        rendering = true;
+        try
+        {
+            var query = SearchBox.Text.Trim();
+            var channel = SelectedChannel;
+            int total;
+            PlaylistList.Visibility = listingPlaylists ? Visibility.Visible : Visibility.Collapsed;
+            Videos.Visibility = listingPlaylists ? Visibility.Collapsed : Visibility.Visible;
+            RefreshButton.Visibility = channel != null ? Visibility.Visible : Visibility.Collapsed;
+            var previousIds = preserve ? Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet() : [];
+            var oldCount = videos.Count;
+            if (listingPlaylists && channel != null)
+            {
+                videos.Clear();
+                var lists = store.Playlists(channel.Id).Where(p =>
+                    p.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+                total = lists.Count;
+                PlaylistList.ItemsSource = lists;
+                if (lists.Count != 0 && !preserve) PlaylistList.ScrollIntoView(lists[0]);
+                MoreButton.Visibility = Visibility.Collapsed;
+                VideoCount.Text = total.ToString();
+            }
+            else
+            {
+                var results = store.Search(channel?.Id, currentPlaylist?.Id, query, limit);
+                total = results.Total;
+                // Avoid resetting the scroll position while the rest of the catalog is being indexed.
+                if (!videos.SequenceEqual(results.Rows))
+                {
+                    if (!more || !videos.SequenceEqual(results.Rows.Take(videos.Count))) videos.Clear();
+                    foreach (var video in results.Rows.Skip(videos.Count)) videos.Add(video);
+                }
+                var first = more && oldCount < videos.Count ? videos[oldCount] : videos.FirstOrDefault(v => v.CanDownload);
+                var keep = videos.Where(v => previousIds.Contains(v.Id)).ToList();
+                Videos.SelectedItem = keep.FirstOrDefault() ?? first ?? videos.FirstOrDefault();
+                foreach (var video in keep.Skip(1))
+                    if (!Videos.SelectedItems.Contains(video)) Videos.SelectedItems.Add(video);
+                if (SelectedVideo != null && !preserve) Videos.ScrollIntoView(SelectedVideo);
+                MoreButton.Visibility = total > videos.Count ? Visibility.Visible : Visibility.Collapsed;
+                MoreButton.Content = $"Показать ещё {Math.Min(YouTube.PageSize, total - videos.Count)}  ↓";
+                VideoCount.Text = $"{total} видео";
+            }
+            EmptyPage.Text = total > 0 ? "" : query.Length > 0 ? "Ничего не найдено. Измените запрос."
+                : listingPlaylists ? store.State(channel!.Id).HasPlaylists ? "У канала нет публичных плейлистов." : "Список плейлистов ещё не загружен."
+                : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
+            UpdateControls();
+        }
+        catch (Exception ex) { SetStatus("Не удалось прочитать каталог. " + ex.Message, true); }
+        finally { rendering = false; }
+    }
+
+    void Search_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!storageReady) return;
+        limit = YouTube.PageSize;
+        DownloadButton.IsEnabled = false;
+        searchDelay.Stop();
+        searchDelay.Start();
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && SearchBox.IsVisible && SearchBox.IsEnabled)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+    }
+
+    void Search_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) SearchBox.Clear();
+        if (e.Key is Key.Enter or Key.Escape)
+        {
+            searchDelay.Stop();
+            RenderCatalog();
+            e.Handled = true;
+        }
+    }
+
+    void ClearSearch_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+    }
+
+    void UpdateControls()
+    {
+        bool ready = operation == null;
+        ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = Videos.IsEnabled = ready;
+        MoreButton.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
+        AllVideosButton.IsEnabled = ready && channels.Count > 0;
+        ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
+        RefreshButton.IsEnabled = ready && engine != null;
+        DownloadsButton.IsEnabled = ready && storageReady;
+        UpdateDownloadAction();
+        Bar.Visibility = CancelButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        CancelButton.IsEnabled = true;
+    }
+
+    void SetStatus(string text, bool error = false)
+    {
+        Status.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Muted");
+        Status.Text = text;
+        ShowButton.Visibility = Visibility.Collapsed;
+    }
+
+    async Task RunAsync(string initial, Func<CancellationToken, Task> work, bool cancellable = true)
+    {
+        if (operation != null) return;
+        using var current = new CancellationTokenSource();
+        operation = current;
+        searchDelay.Stop();
+        UpdateControls();
+        if (!cancellable) CancelButton.Visibility = Visibility.Collapsed;
+        SetStatus(initial);
+        Bar.IsIndeterminate = true;
+        try { await work(current.Token); }
+        catch (OperationCanceledException) { SetStatus("Операция отменена."); }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+        finally
+        {
+            operation = null;
+            UpdateControls();
+            if (closeAfterCancel) _ = Dispatcher.InvokeAsync(Close);
+        }
+    }
+
+    async void Add_Click(object sender, RoutedEventArgs e) => await LoadChannelAsync(ChannelInput.Text, true);
+
+    async void ChannelInput_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await LoadChannelAsync(ChannelInput.Text, true);
+    }
+
+    void Channels_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (updatingChannels) return;
+        if (SelectedChannel is not { } channel)
+        {
+            if (e.RemovedItems.Count > 0 && e.RemovedItems[0] is Channel previous) SelectChannel(previous);
+            return;
+        }
+        SelectChannel(channel);
+        Save();
+        SetStatus("Видео канала из локального каталога.");
+    }
+
+    void AllVideos_Click(object sender, RoutedEventArgs e)
+    {
+        SelectChannel(null);
+        Save();
+        SetStatus("Все видео из добавленных каналов и открытых плейлистов.");
+        SearchBox.Focus();
+    }
+
+    void VideosTab_Click(object sender, RoutedEventArgs e)
+    {
+        ShowSection(false);
+        SetStatus("Выберите ролик для скачивания.");
+    }
+
+    async void PlaylistsTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedChannel is not { } channel) return;
+        ShowSection(true);
+        SetStatus("Выберите плейлист, чтобы открыть его видео.");
+        if (engine != null && !store.State(channel.Id).HasPlaylists && indexer?.Contains(channel.Id) != true)
+            await RefreshPlaylistsAsync(channel);
+    }
+
+    async void OpenPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: Playlist playlist } || SelectedChannel is not { } channel) return;
+        ShowSection(true, playlist);
+        if (playlist.Count == null && engine == null) SetStatus("Для первого открытия плейлиста нужен yt-dlp.", true);
+        else if (playlist.Count == null) await RefreshPlaylistAsync(channel, playlist);
+        else SetStatus("Плейлист открыт из локального каталога.");
+    }
+
+    async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedChannel is not { } channel) return;
+        if (currentPlaylist != null) await RefreshPlaylistAsync(channel, currentPlaylist);
+        else if (listingPlaylists) await RefreshPlaylistsAsync(channel);
+        else await LoadChannelAsync(channel.Url, false);
+    }
+
+    Task RefreshPlaylistsAsync(Channel channel) => RunAsync("Получаем плейлисты канала…", async token =>
+    {
+        var lists = await engine!.ReadPlaylistsAsync(channel, token);
+        await Task.Run(() => store.SavePlaylists(channel.Id, lists, token), token);
+        RenderCatalog();
+        SetStatus("Список плейлистов сохранён.");
+    });
+
+    Task RefreshPlaylistAsync(Channel channel, Playlist playlist) => RunAsync("Получаем видео плейлиста…", async token =>
+    {
+        if (playlist.Count == null) EmptyPage.Text = "Загружаем список видео…";
+        var progress = new Progress<int>(n =>
+        {
+            if (operation?.Token == token) SetStatus($"Получено видео — {n}");
+        });
+        try
+        {
+            var items = await engine!.ReadVideosAsync(channel, playlist, progress, token);
+            await Task.Run(() => store.ReplaceVideos(channel, playlist, items, token), token);
+        }
+        finally { RenderCatalog(); }
+        SetStatus("Плейлист сохранён в каталоге.");
+    });
+
+    void More_Click(object sender, RoutedEventArgs e)
+    {
+        limit += YouTube.PageSize;
+        RenderCatalog(more: true);
+    }
+
+    void StopIndex_Click(object sender, RoutedEventArgs e)
+    {
+        indexer?.CancelAll();
+        IndexPanel.Visibility = Visibility.Collapsed;
+        if (operation == null) SetStatus("Индексация остановлена. Нажмите «Обновить», чтобы повторить.");
+    }
+
+    Task LoadChannelAsync(string url, bool add) => RunAsync("Получаем видео с YouTube…", async token =>
+    {
+        if (engine == null) throw new InvalidOperationException("Нет доступа к yt-dlp. Проверьте установку утилиты.");
+        var page = await engine.ReadPageAsync(url, token);
+        token.ThrowIfCancellationRequested();
+        indexer?.Cancel(page.Channel.Id);
+        await Task.Run(() => store.SavePage(page, token), token);
+        var channel = store.Channels().Single(c => c.Id == page.Channel.Id);
+        var old = channels.FirstOrDefault(c => c.Id == channel.Id);
+        updatingChannels = true;
+        if (old == null) channels.Add(channel);
+        else channels[channels.IndexOf(old)] = channel;
+        SelectChannel(channel);
+        if (add) ChannelInput.Clear();
+        SetStatus("Выберите ролик или откройте плейлисты канала.");
+        Save();
+        if (indexer != null) _ = indexer.EnqueueAsync(channel, refreshPlaylists: true);
+    });
+
+    void Remove_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedChannel is not { } channel || MessageBox.Show(this,
+            $"Убрать «{channel.Name}» и его плейлисты из каталога? Скачанные файлы останутся на диске.",
+            "Убрать канал", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        indexer?.Cancel(channel.Id);
+        try { store.Remove(channel.Id); }
+        catch (Exception ex) { SetStatus(ex.Message, true); return; }
+        updatingChannels = true;
+        channels.Remove(channel);
+        SelectChannel(channels.FirstOrDefault());
+        SetStatus("Канал убран из списка.");
+        Save();
+    }
+
+    void Videos_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (rendering || operation != null) return;
+        UpdateControls();
+        if (SelectedVideo != null) SetStatus(SelectedVideo.CanDownload
+            ? "Чтобы выбрать несколько видео, удерживайте Ctrl или Shift." : "Премьеры и активные трансляции пока недоступны для загрузки.");
+    }
+
+    void Browse_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog { Title = "Папка для скачанных видео" };
+        if (Directory.Exists(Folder.Text)) dialog.InitialDirectory = Folder.Text;
+        if (dialog.ShowDialog(this) != true) return;
+        Folder.Text = dialog.FolderName;
+        Save();
+    }
+
+    void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        CancelButton.IsEnabled = false;
+        SetStatus("Отменяем операцию…");
+        operation?.Cancel();
+    }
+
+    void Watch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: Video video })
+            Open(new ProcessStartInfo(video.Url) { UseShellExecute = true });
+    }
+
+    void Show_Click(object sender, RoutedEventArgs e)
+    {
+        if (completedPath == null || !File.Exists(completedPath)) { SetStatus("Файл не найден.", true); return; }
+        Open(new ProcessStartInfo("explorer.exe", $"/select,\"{completedPath}\""));
+    }
+
+    void Open(ProcessStartInfo start)
+    {
+        try { Process.Start(start)?.Dispose(); }
+        catch (Exception ex) { SetStatus(ex.Message, true); }
+    }
+
+    void Thumbnail_Loaded(object sender, RoutedEventArgs e) => thumbnails.Show((Image)sender);
+    void Thumbnail_Changed(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is Image { IsLoaded: true } image) thumbnails.Show(image);
+    }
+}

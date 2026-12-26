@@ -1,0 +1,24 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="Canvas" Color="#19191B" />
+    <SolidColorBrush x:Key="Sidebar" Color="#131315" />
+    <SolidColorBrush x:Key="Ink" Color="#F5F5F6" />
+    <SolidColorBrush x:Key="Muted" Color="#ADADB4" />
+    <SolidColorBrush x:Key="Hint" Color="#A0A0A7" />
+    <SolidColorBrush x:Key="Line" Color="#303033" />
+    <SolidColorBrush x:Key="Border" Color="#424246" />
+    <SolidColorBrush x:Key="Input" Color="#222225" />
+    <SolidColorBrush x:Key="Primary" Color="#F3F3F4" />
+    <SolidColorBrush x:Key="Inverse" Color="#18181A" />
+    <SolidColorBrush x:Key="PrimaryHover" Color="#DBDBE0" />
+    <SolidColorBrush x:Key="PrimaryDown" Color="#C8C8CC" />
+    <SolidColorBrush x:Key="Hover" Color="#262629" />
+    <SolidColorBrush x:Key="Soft" Color="#2A2A2E" />
+    <SolidColorBrush x:Key="Selected" Color="#2D2D31" />
+    <SolidColorBrush x:Key="SelectedLine" Color="#45454B" />
+    <SolidColorBrush x:Key="ActiveTab" Color="#424247" />
+    <SolidColorBrush x:Key="Thumb" Color="#525257" />
+    <SolidColorBrush x:Key="Inactive" Color="#2D2D30" />
+    <SolidColorBrush x:Key="InactiveText" Color="#9F9FA7" />
+    <SolidColorBrush x:Key="Error" Color="#FF9FA5" />
+</ResourceDictionary>

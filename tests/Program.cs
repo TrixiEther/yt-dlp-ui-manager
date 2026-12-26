@@ -1,0 +1,391 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using YtDlpManager;
+using Page = YtDlpManager.Page;
+
+static class Program
+{
+    static void Check(bool success, string description)
+    {
+        if (!success) throw new Exception(description);
+        Console.WriteLine("OK  " + description);
+    }
+
+    static void Reject<T>(Action action, string description) where T : Exception
+    {
+        try { action(); }
+        catch (T) { Check(true, description); return; }
+        throw new Exception(description);
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        const string url = "https://www.youtube.com/@jawed/videos";
+        Check(YouTube.ChannelUrl(" @jawed ") == url, "Handle");
+        Check(YouTube.ChannelUrl("m.youtube.com/@jawed/playlists?si=abc") == url, "Tab / mobile URL");
+        Check(YouTube.ChannelUrl("@Пример").Contains(Uri.EscapeDataString("Пример")), "Unicode handle");
+        Check(YouTube.ChannelUrl("https://youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A").EndsWith("/videos"), "Channel ID");
+        foreach (var input in new[] { "", "--exec", "https://youtube.com.example.org/@test",
+                     "https://youtube.com/watch?v=abcdefghijk", "https://youtube.com/@test%2Fvideos" })
+            Reject<ArgumentException>(() => YouTube.ChannelUrl(input), "Invalid input " + input);
+        var page = YouTube.ParsePage("""
+            {"channel_id":"UC4QobU6STFB0P71PMvOGN5A","channel":"Тест",
+             "entries":[null,{"id":"abcdefghijk","title":"Тест видео","duration":3691,"view_count":123},
+                        {"id":"00000000000","live_status":"is_live"},{"id":"abc"}]}
+            """);
+        Check(page.Videos.Count == 2 && page.Videos[0].Duration == "1:01:31", "Video JSON / invalid entries");
+        Check(!page.Videos[1].CanDownload && page.Videos[1].Duration == "", "Live and missing fields");
+        Check(YtDlp.ParseProgress("DL_PROGRESS:  42.3%| 2MiB/s|00:03")?.Percent == 42.3, "Progress");
+        Check(YtDlp.ParseProgress("DL_PROGRESS:Unknown|NA|NA")?.Percent is null, "Unknown progress");
+        Reject<InvalidDataException>(() => YtDlp.CompletedFile("unrelated log", "."), "No final file marker");
+        var root = Path.GetFullPath(Path.Combine(".work", "checks", Guid.NewGuid().ToString("N")));
+        var settings = Path.Combine(root, "prefs.json");
+        var folder = Path.Combine(root, "Видео для проверки");
+        new Preferences([page.Channel], page.Channel.Id, folder).Save(settings);
+        Check(Preferences.Load(settings).Channels!.Single() == page.Channel, "Settings round trip");
+        File.WriteAllText(settings, JsonSerializer.Serialize(new { Channels = new[] { page.Channel }, SelectedId = page.Channel.Id, Folder = folder }));
+        var old = Preferences.Load(settings);
+        Check(old.Theme == Appearance.System && old.Channels!.Single() == page.Channel && old.Folder == folder, "Upgrade 0.1 preferences");
+        foreach (var choice in Enum.GetValues<Appearance>())
+        {
+            (old with { Theme = choice }).Save(settings);
+            Check(Preferences.Load(settings).Theme == choice, $"Save {choice} theme");
+        }
+        string path = Path.Combine(root, "файл & 100%.mp4");
+        var output = "DL_FILE:" + JsonSerializer.Serialize(path);
+        Reject<IOException>(() => YtDlp.CompletedFile(output, root), "Missing video");
+        File.WriteAllText(path, "fixture");
+        Check(YtDlp.CompletedFile(output, root) == path, "Unicode output");
+        Reject<IOException>(() => YtDlp.CompletedFile(output, folder), "Wrong destination");
+        File.Delete(path);
+        CheckStore(root, page);
+        DownloadChecks.Run(root).GetAwaiter().GetResult();
+        if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
+
+        // Explicit integration check. Use a separate settings file and an isolated output directory.
+        Console.WriteLine("Live check  " + root);
+        var app = new Application();
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/yt-dlp-ui-manager;component/Theme.xaml", UriKind.Relative) });
+        var testFile = Path.Combine(root, "live.json");
+        bool windowsDark = false;
+        var window = new MainWindow(testFile, args.Contains("--themes") ? () => windowsDark : null)
+        {
+            ShowInTaskbar = false, ShowActivated = false, Opacity = 0
+        };
+        app.Startup += async (_, _) =>
+        {
+            try
+            {
+                window.Show();
+                await Task.Delay(250);
+                await WaitForIdle(window);
+                Console.WriteLine(window.EngineLabel.Text);
+                Snapshot(window, root, "start");
+                if (args.Contains("--offline"))
+                {
+                    var legacyFile = Path.Combine(root, "migration", "settings.json");
+                    new Preferences([page.Channel], page.Channel.Id, folder, Appearance.Dark).Save(legacyFile);
+                    var migrated = new MainWindow(legacyFile);
+                    Check(migrated.Channels.Items.Count == 1 && File.Exists(legacyFile + ".v02.bak")
+                          && Preferences.Load(legacyFile).Channels == null, "Legacy JSON migration and backup");
+                    migrated.Close();
+                    var db = new CatalogStore(Path.GetDirectoryName(legacyFile)!);
+                    db.SavePage(page, default);
+                    db.SavePlaylists(page.Channel.Id, [new Playlist("PLtest", "Лекции", null)], default);
+                    db.ReplaceVideos(page.Channel, db.Playlists(page.Channel.Id).Single(), [page.Videos[0]], default);
+                    var offline = new MainWindow(legacyFile) { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
+                    offline.Show();
+                    await WaitForIdle(offline);
+                    Check(offline.Videos.Items.Count == 2 && offline.Folder.Text == folder && IsDark(offline), "Local catalog after restart");
+                    offline.SearchBox.Text = "тЕсТ вИДЕО";
+                    await Task.Delay(350);
+                    Check(offline.Videos.Items.Count == 1, "Search in restarted WPF window");
+                    Click(offline.PlaylistsTab);
+                    await WaitForIdle(offline);
+                    Check(offline.PlaylistList.Items.Count == 1, "Offline playlist list");
+                    await OpenFirstPlaylist(offline);
+                    Check(offline.Videos.Items.Count == 1 && offline.DownloadButton.IsEnabled, "Cached playlist without network");
+                    Click(offline.DownloadsButton);
+                    Click(offline.Transfers.Pause);
+                    Check(db.Paused, "WPF queue pause");
+                    Click(offline.DownloadsButton);
+                    Click(offline.DownloadButton);
+                    await Task.Delay(150);
+                    Check(db.Jobs().Single().Folder == Path.Combine(folder, "Тест", "Лекции"), "Playlist folder captured");
+                    var entries = new[] { "Как устроена оптика", "Свет и цвет", "Разбор задач по физике" }
+                        .Select((title, i) => new Video($"xyz1230000{i}", title, 123, null, 7800, null, "Тест"));
+                    db.ReplaceVideos(page.Channel, null, [page.Videos[0], .. entries], default);
+                    Click(offline.VideosTab);
+                    offline.Videos.SelectAll();
+                    Click(offline.DownloadButton);
+                    await Task.Delay(200);
+                    Check(db.Jobs().Count == 4 && db.Jobs().All(j => j.State == DownloadState.Queued), "WPF multi-selection, skip playlist duplicate");
+                    Click(offline.DownloadsButton);
+                    Snapshot(offline, root, "queue");
+                    offline.Width = offline.MinWidth;
+                    offline.Height = offline.MinHeight;
+                    await Task.Delay(200);
+                    Snapshot(offline, root, "small-queue");
+                    Check(offline.Transfers.Rows.Items.Count == 4, "Queue rows");
+                    offline.Close();
+                    if (!args.Contains("--catalog") && !args.Contains("--live") && !args.Contains("--themes")) { app.Shutdown(0); return; }
+                }
+                if (args.Contains("--themes"))
+                {
+                    var hwnd = new WindowInteropHelper(window).Handle;
+                    const int wmGetIcon = 0x007F;
+                    Check(window.Mascot.Source is BitmapSource { PixelWidth: >= 128 } && window.Mascot.ActualWidth >= 60
+                          && SendMessage(hwnd, wmGetIcon, 0, 0) != 0 && SendMessage(hwnd, wmGetIcon, 1, 0) != 0,
+                          "Mascot and both native window icons");
+                    Check(window.SystemChoice.IsChecked == true && !IsDark(window), "System theme defaults to Windows");
+                    windowsDark = true;
+                    await SignalSettingsChange(window);
+                    Check(IsDark(window) && window.SystemChoice.IsChecked == true, "System theme updates while open");
+                    Snapshot(window, root, "system-dark");
+                    window.LightChoice.IsChecked = true;
+                    await SignalSettingsChange(window);
+                    Check(!IsDark(window) && Preferences.Load(testFile).Theme == Appearance.Light, "Light overrides system");
+                    var light = window.Background;
+                    window.OriginalChoice.IsChecked = true;
+                    await SignalSettingsChange(window);
+                    Check(window.Background != light && window.AddButton.Background is SolidColorBrush { Color: { R: 254, G: 84, B: 79 } }
+                          && Preferences.Load(testFile).Theme == Appearance.Original, "Original overrides light and system");
+                    var restored = new MainWindow(testFile, () => true);
+                    Check(restored.OriginalChoice.IsChecked == true && restored.Background is SolidColorBrush { Color: { R: 255, G: 252, B: 248 } },
+                          "Restored Original before first render");
+                    restored.Close();
+                    Snapshot(window, root, "original-welcome");
+                    window.DarkChoice.IsChecked = true;
+                    windowsDark = false;
+                    await SignalSettingsChange(window);
+                    Check(IsDark(window) && Preferences.Load(testFile).Theme == Appearance.Dark, "Dark overrides system");
+                    var reopened = new MainWindow(testFile, () => false);
+                    Check(reopened.DarkChoice.IsChecked == true && IsDark(reopened), "Restored theme before first render");
+                    reopened.Close();
+                    window.SystemChoice.IsChecked = true;
+                    Check(!IsDark(window) && Preferences.Load(testFile).Theme == Appearance.System, "Back to system");
+                    if (!args.Contains("--catalog") && !args.Contains("--live")) { app.Shutdown(0); return; }
+                }
+                if (args.Contains("--catalog"))
+                {
+                    window.ChannelInput.Text = "@3blue1brown";
+                    Click(window.AddButton);
+                    await Task.Delay(150);
+                    Click(window.CancelButton);
+                    await WaitForIdle(window);
+                    Check(window.Status.Text.Contains("отменена") && window.Channels.Items.Count == 0, "Cancel before saving");
+                    Click(window.AddButton);
+                    await WaitForIdle(window);
+                    Check(window.Videos.Items.Count == YouTube.PageSize, "First page");
+                    await WaitForIndex(window);
+                    Check(window.MoreButton.IsVisible && window.Channels.SelectedItem is Channel { Avatar: not null }, "Complete catalog and avatar");
+                    await Task.Delay(1500);
+                    window.LightChoice.IsChecked = true;
+                    Snapshot(window, root, "catalog");
+                    var current = window.Videos.SelectedItem;
+                    window.OriginalChoice.IsChecked = true;
+                    Snapshot(window, root, "catalog-original");
+                    window.DarkChoice.IsChecked = true;
+                    Snapshot(window, root, "catalog-dark");
+                    Check(IsDark(window) && window.Videos.SelectedItem == current && window.DownloadButton.IsEnabled,
+                        "Changing theme preserves selection and download action");
+                    window.Width = window.MinWidth;
+                    window.Height = window.MinHeight;
+                    await Task.Delay(200);
+                    Snapshot(window, root, "small");
+                    var firstRow = (ListBoxItem)window.Videos.ItemContainerGenerator.ContainerFromIndex(0);
+                    Check(firstRow.ActualWidth <= window.Videos.ActualWidth, "Rows fit after resize");
+                    Click(window.MoreButton);
+                    await WaitForIdle(window);
+                    Check(window.Videos.Items.Count > YouTube.PageSize && window.Videos.SelectedIndex == YouTube.PageSize, "Next page by channel ID");
+                    var last = (Video)window.Videos.Items[45];
+                    window.SearchBox.Text = last.Id;
+                    await Task.Delay(350);
+                    Check(window.Videos.Items.Count == 1 && ((Video)window.Videos.SelectedItem).Id == last.Id, "Search past page one");
+                    Click(window.ClearSearch);
+                    await Task.Delay(350);
+                    window.Width = 1140;
+                    window.Height = 862;
+                    Click(window.PlaylistsTab);
+                    await WaitForIdle(window);
+                    await Task.Delay(1400);
+                    Check(window.PlaylistList.Items.Count > 0, "Channel playlists");
+                    Snapshot(window, root, "playlists");
+                    await OpenFirstPlaylist(window);
+                    await Task.Delay(1000);
+                    Check(window.Videos.Items.Count > 0 && window.DownloadButton.IsEnabled, "Downloadable playlist contents");
+                    Snapshot(window, root, "playlist");
+                    Click(window.PlaylistBack);
+                    Check(window.PlaylistList.Items[0] is Playlist { Count: > 0 }, "Stored playlist count");
+                    Click(window.AllVideosButton);
+                    window.SearchBox.Text = last.Id;
+                    await Task.Delay(300);
+                    Check(window.Videos.Items.Count == 1, "Global video search");
+                    window.SearchBox.Text = "linear algebra";
+                    await Task.Delay(2000);
+                    Snapshot(window, root, "search");
+                    window.Channels.SelectedIndex = 0;
+                    Click(window.RefreshButton);
+                    await WaitForIdle(window);
+                    Check(window.Videos.Items.Count == YouTube.PageSize && window.Channels.Items.Count == 1, "Refresh, no duplicate channels");
+                    await WaitForIndex(window);
+                    if (!args.Contains("--live"))
+                    {
+                        Click(window.DownloadsButton);
+                        Click(window.Transfers.Pause);
+                        Check(new CatalogStore(root).Paused, "Pause before queue preview");
+                        Click(window.DownloadsButton);
+                        window.Folder.Text = folder;
+                        window.Videos.SelectedItems.Clear();
+                        foreach (var video in window.Videos.Items.Cast<Video>().Where(v => v.CanDownload).Take(4))
+                            window.Videos.SelectedItems.Add(video);
+                        Click(window.DownloadButton);
+                        Click(window.DownloadsButton);
+                        await Task.Delay(1300);
+                        Check(window.Transfers.Rows.Items.Count == 4, "Queue with real metadata");
+                        Snapshot(window, root, "queue-catalog");
+                        window.OriginalChoice.IsChecked = true;
+                        Snapshot(window, root, "queue-original");
+                        app.Shutdown(0);
+                        return;
+                    }
+                }
+                window.Folder.Text = folder;
+                window.ChannelInput.Text = "@jawed";
+                Click(window.AddButton);
+                await WaitForIdle(window);
+                await Task.Delay(1200);
+                Snapshot(window, root, "list");
+                Check(window.Videos.SelectedItem is Video { Id: "jNQXAC9IVRw" }
+                     && window.DownloadButton.IsEnabled, "Selected Me at the zoo");
+                var descriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+                bool sawProgress = false;
+                descriptor.AddValueChanged(window.MiniSpeed, (_, _) =>
+                {
+                    if (window.MiniSpeed.Text.Contains('%')) sawProgress = true;
+                });
+                Click(window.DownloadButton);
+                var store = new CatalogStore(root);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                while (store.Jobs().Any(j => j.Active)) await Task.Delay(100, timeout.Token);
+                await Task.Delay(200);
+                Console.WriteLine(window.Status.Text);
+                Snapshot(window, root, "result");
+                Check(window.ShowButton.Visibility == Visibility.Visible &&
+                      Directory.GetFiles(Path.Combine(folder, "jawed", "Без плейлиста")).Any(f =>
+                          f.Contains("[jNQXAC9IVRw]") && !f.EndsWith(".part")), "Downloaded in WPF");
+                Click(window.DownloadsButton);
+                await Task.Delay(250);
+                Snapshot(window, root, "history");
+                Check(window.Transfers.HistoryTab.IsChecked == true && window.Transfers.Rows.Items.Count == 1, "Saved file shown in history");
+                Check(store.Enqueue([(Video)window.Videos.SelectedItem], folder, null, null).Skipped == 1, "Block live duplicate");
+                Check(Preferences.Load(Path.Combine(root, "live.json")).Folder == folder, "Last folder saved");
+                Check(sawProgress, "Download percentage");
+                await WaitForIndex(window);
+                Check(store.Channels().Any(c => c.Name == "jawed") && store.Search(null, null, "Me at the zoo", 30).Total > 0,
+                    "Second channel and global search");
+                app.Shutdown(0);
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
+        };
+        return app.Run();
+    }
+
+    static void CheckStore(string root, Page page)
+    {
+        var dir = Path.Combine(root, "store");
+        var db = new CatalogStore(dir);
+        var channel = page.Channel;
+        db.Initialize([channel]);
+        var old = new Video("AABBCCDDEEF", "Звёзды 100%_света", 42, null, 10, null, "Астрономия");
+        var playlist = new Playlist("PLtest", "Лекции", null);
+        db.SavePage(new Page(channel, [old, .. page.Videos], false), default);
+        db.SavePlaylists(channel.Id, [playlist], default);
+        db.ReplaceVideos(channel, playlist, [old with { Author = null }, old], default);
+        db.SavePlaylists(channel.Id, [playlist with { Title = "Курс" }], default);
+        db = new CatalogStore(dir);
+        db.Initialize([]);
+        Check(db.Playlists(channel.Id).Single() is { Count: 1, Title: "Курс" }, "Playlist relation survives metadata refresh");
+        Check(db.Search(null, null, "", 2) is { Rows.Count: 2, Total: 3 }, "Global unique video IDs");
+        Check(db.Search(channel.Id, null, "АСТРО звезды 100%_", 30).Rows.Single() == old, "Unicode, Cyrillic and literal LIKE symbols");
+        db.SavePage(page with { HasMore = true }, default);
+        Check(db.Search(channel.Id, null, "", 30).Total == 3 && !db.State(channel.Id).Complete, "Preserve older pages");
+        Reject<OperationCanceledException>(() => db.ReplaceVideos(channel, null, [], new CancellationToken(true)), "Cancelled import");
+        Check(db.Search(channel.Id, null, "", 30).Total == 3, "Preserve old links after cancellation");
+        db.ReplaceVideos(channel, null, page.Videos, default);
+        Check(db.Search(channel.Id, null, "", 30).Total == 2 && db.Search(null, null, "звёзды", 30).Total == 1, "Shared playlist video survives refresh");
+        db.Remove(channel.Id);
+        db.Initialize([channel]);
+        Check(db.Channels().Count == 0 && db.Search(null, null, "", 30).Total == 0, "One-time migration and removal");
+    }
+
+    static async Task WaitForIndex(MainWindow window)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        while (window.IndexPanel.IsVisible) await Task.Delay(200, timeout.Token);
+        Console.WriteLine(window.Status.Text);
+    }
+
+    static async Task OpenFirstPlaylist(MainWindow window)
+    {
+        window.PlaylistList.UpdateLayout();
+        var row = (ListBoxItem)window.PlaylistList.ItemContainerGenerator.ContainerFromIndex(0);
+        Click(FindButton(row)!);
+        await WaitForIdle(window);
+    }
+
+    static Button? FindButton(DependencyObject node)
+    {
+        if (node is Button button) return button;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (FindButton(VisualTreeHelper.GetChild(node, i)) is { } result) return result;
+        return null;
+    }
+
+    static void Click(System.Windows.Controls.Primitives.ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    static bool IsDark(Window window) => ((SolidColorBrush)window.Background).Color.R < 128;
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern nint SendMessage(nint handle, int message, nint wParam, nint lParam);
+
+    static async Task SignalSettingsChange(Window window)
+    {
+        // Notify this test window only. The real Windows preference stays untouched.
+        SendMessage(new WindowInteropHelper(window).Handle, 0x001A, 0, 0);
+        await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+    }
+
+    static async Task WaitForIdle(MainWindow window)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        string previous = "";
+        while (!window.AddButton.IsEnabled)
+        {
+            if (previous != window.Status.Text) Console.WriteLine(previous = window.Status.Text);
+            await Task.Delay(150, timeout.Token);
+        }
+        await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+        Console.WriteLine(window.Status.Text);
+    }
+
+    static void Snapshot(MainWindow window, string folder, string name)
+    {
+        var grid = (FrameworkElement)window.Content;
+        grid.UpdateLayout();
+        var bitmap = new RenderTargetBitmap((int)grid.ActualWidth, (int)grid.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(grid);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bitmap));
+        using var file = File.Create(Path.Combine(folder, name + ".png"));
+        png.Save(file);
+    }
+}
