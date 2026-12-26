@@ -443,6 +443,21 @@
 
         <Border x:Name="LibraryFooter" Grid.Row="2" Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="26,16,26,10">
             <StackPanel>
+                <DockPanel x:Name="ProfileBar" Margin="0,-4,0,12">
+                    <Button DockPanel.Dock="Right" x:Name="EditProfile" Click="EditProfile_Click" Height="35"
+                            FontSize="13" Padding="11,0" ToolTip="Настроить профиль, создать новый или посмотреть команду yt-dlp">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE9E9;" Style="{StaticResource Symbol}" Margin="0,0,7,0" />
+                            <TextBlock Text="Настроить" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="ProfileScopeLabel" Text="Профиль" FontSize="13" VerticalAlignment="Center"
+                               FontWeight="SemiBold" Margin="0,0,12,0" />
+                    <ComboBox x:Name="ProfilePicker" SelectionChanged="Profile_Changed" Width="215" Height="35"
+                              FontSize="13" AutomationProperties.Name="Профиль загрузки" />
+                    <TextBlock x:Name="ProfileSummary" Style="{StaticResource Small}" Margin="12,0"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                </DockPanel>
                 <DockPanel Margin="0,0,0,9">
                     <TextBlock Text="Папка загрузки" FontSize="13" FontWeight="SemiBold" Margin="0,0,12,0" />
                     <TextBlock x:Name="Destination" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis"

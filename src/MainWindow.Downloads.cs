@@ -157,7 +157,9 @@ public partial class MainWindow
             if (queue == null) return;
             var chosen = Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet();
             var root = DownloadPaths.Root(Folder.Text);
-            var (added, skipped) = store.Enqueue(videos.Where(v => chosen.Contains(v.Id)), root, SelectedChannel, currentPlaylist);
+            var profile = oneTimeProfile == null ? ActiveProfile : oneTimeProfile with { Name = "Разовые настройки" };
+            var (added, skipped) = store.Enqueue(videos.Where(v => chosen.Contains(v.Id)), root, SelectedChannel, currentPlaylist, profile);
+            if (added > 0 && oneTimeProfile != null) LoadProfiles();
             Folder.Text = root;
             Save();
             SyncDownloads();

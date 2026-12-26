@@ -109,7 +109,7 @@ public partial class MainWindow : Window
             MessageBox.Show(this, settingsWarning, "Локальные данные", MessageBoxButton.OK, MessageBoxImage.Warning);
         if (!storageReady)
         {
-            DownloadsButton.IsEnabled = ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = AllVideosButton.IsEnabled = false;
+            ProfileBar.IsEnabled = DownloadsButton.IsEnabled = ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = AllVideosButton.IsEnabled = false;
             SetStatus(settingsWarning ?? "Каталог недоступен.", true);
             return;
         }
@@ -213,6 +213,7 @@ public partial class MainWindow : Window
     {
         listingPlaylists = playlists && playlist == null;
         currentPlaylist = playlist;
+        LoadProfiles();
         VideosTab.IsChecked = !playlists;
         PlaylistsTab.IsChecked = playlists;
         PlaylistBack.Visibility = playlist != null ? Visibility.Visible : Visibility.Collapsed;
@@ -337,7 +338,7 @@ public partial class MainWindow : Window
     {
         bool ready = operation == null;
         ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = Videos.IsEnabled = ready;
-        MoreButton.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
+        ProfileBar.IsEnabled = MoreButton.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
         AllVideosButton.IsEnabled = ready && channels.Count > 0;
         ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
         RefreshButton.IsEnabled = ready && engine != null;

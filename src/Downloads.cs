@@ -9,8 +9,11 @@ internal enum FileState { Present, Missing, Unavailable }
 
 internal record DownloadJob(long Id, string VideoId, string Title, string? Thumbnail, string Channel,
     string? Playlist, string Root, string Folder, DownloadState State, DateTimeOffset Created, DateTimeOffset? Ended,
-    string? FilePath, long? Bytes, string? Error, bool Imported)
+    string? FilePath, long? Bytes, string? Error, bool Imported, DownloadProfile? Profile = null)
 {
+    public string ProfileLabel => Profile == null || Imported ? ""
+        : Profile.Name == DownloadProfile.HeightLabel(Profile.MaxHeight) ? Profile.Description
+        : $"{Profile.Name}  ·  {Profile.Description}";
     public bool Active => State is DownloadState.Queued or DownloadState.Running;
     public bool IsCurrentAttempt { get; init; } = true;
     public bool Retryable => IsCurrentAttempt && State is DownloadState.Cancelled or DownloadState.Failed;

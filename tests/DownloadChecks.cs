@@ -133,6 +133,6 @@ static class DownloadChecks
         }
         var migrated = new CatalogStore(legacy);
         migrated.Initialize([]);
-        Check(migrated.Channels().Single().Name == "Старый" && migrated.Jobs().Count == 0, "Migration v1 → v2 preserves catalog");
+        Check(migrated.Channels().Single().Name == "Старый" && migrated.Jobs().Count == 0, "Migration v1 → v3 preserves catalog");
     }
 }

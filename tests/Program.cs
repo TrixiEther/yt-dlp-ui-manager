@@ -68,6 +68,7 @@ static class Program
         File.Delete(path);
         CheckStore(root, page);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
+        ProfileChecks.Run(root);
         if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
 
         // Explicit integration check. Use a separate settings file and an isolated output directory.
@@ -117,17 +118,55 @@ static class Program
                     Click(offline.Transfers.Pause);
                     Check(db.Paused, "WPF queue pause");
                     Click(offline.DownloadsButton);
+                    offline.ProfilePicker.IsDropDownOpen = true;
+                    await Task.Delay(150);
+                    Check(offline.ProfilePicker.ItemContainerGenerator.ContainerFromIndex(2) is ComboBoxItem { IsVisible: true },
+                        "WPF profile menu opens");
+                    offline.ProfilePicker.SelectedIndex = 2;
+                    offline.ProfilePicker.IsDropDownOpen = false;
+                    Check(offline.ProfilePicker.Text == "До 1080p", "WPF select profile");
+                    EditProfile(offline, editor =>
+                    {
+                        Click(editor.Duplicate);
+                        editor.ProfileName.Text = "Лекции";
+                        editor.Subtitles.SelectedIndex = 2;
+                        editor.Metadata.IsChecked = true;
+                        editor.Rate.Text = "2M";
+                        editor.FlagsTab.IsChecked = true;
+                        editor.Flags.Text = "--exec test";
+                        Click(editor.SaveProfile);
+                        Check(editor.IsVisible && editor.Notice.Text.Contains("не поддерживается"), "WPF blocks unsupported flags");
+                        editor.Flags.Text = "--write-thumbnail --concurrent-fragments 4";
+                        Snapshot(editor, root, "flags");
+                        editor.SettingsTab.IsChecked = true;
+                        Snapshot(editor, root, "profile");
+                        editor.CommandTab.IsChecked = true;
+                        Snapshot(editor, root, "command");
+                        Check(editor.CommandLine.Text.Contains("--limit-rate '2M'") && editor.PreviewPath.Text.EndsWith(".mp4"),
+                            "WPF preview of command and output path");
+                        Click(editor.SaveProfile);
+                    });
+                    Check(offline.ProfilePicker.Text == "Лекции", "Saved copy selected in current playlist");
                     Click(offline.DownloadButton);
                     await Task.Delay(150);
-                    Check(db.Jobs().Single().Folder == Path.Combine(folder, "Тест", "Лекции"), "Playlist folder captured");
+                    Check(db.Jobs().Single().Folder == Path.Combine(folder, "Тест", "Лекции") &&
+                        db.Jobs().Single().Profile is { Name: "Лекции", Metadata: true, Rate: "2M" }, "Playlist folder and profile captured");
                     var entries = new[] { "Как устроена оптика", "Свет и цвет", "Разбор задач по физике" }
                         .Select((title, i) => new Video($"xyz1230000{i}", title, 123, null, 7800, null, "Тест"));
                     db.ReplaceVideos(page.Channel, null, [page.Videos[0], .. entries], default);
                     Click(offline.VideosTab);
                     offline.Videos.SelectAll();
+                    EditProfile(offline, editor =>
+                    {
+                        editor.Container.SelectedIndex = 2;
+                        Click(editor.ApplyOnce);
+                    });
+                    Check(offline.ProfilePicker.Text.StartsWith("Один раз"), "WPF one-off profile selected");
                     Click(offline.DownloadButton);
                     await Task.Delay(200);
                     Check(db.Jobs().Count == 4 && db.Jobs().All(j => j.State == DownloadState.Queued), "WPF multi-selection, skip playlist duplicate");
+                    Check(db.Jobs().Count(j => j.Profile is { Container: "mkv", Name: "Разовые настройки" }) == 3 && !offline.ProfilePicker.Text.StartsWith("Один раз"),
+                        "One-off profile applied to batch and reset");
                     Click(offline.DownloadsButton);
                     Snapshot(offline, root, "queue");
                     offline.Width = offline.MinWidth;
@@ -176,6 +215,8 @@ static class Program
                 }
                 if (args.Contains("--catalog"))
                 {
+                    // Keep the Windows account name out of preview screenshots.
+                    window.Folder.Text = Path.Combine(Path.GetPathRoot(root)!, "Видео");
                     window.ChannelInput.Text = "@3blue1brown";
                     Click(window.AddButton);
                     await Task.Delay(150);
@@ -193,6 +234,21 @@ static class Program
                     var current = window.Videos.SelectedItem;
                     window.OriginalChoice.IsChecked = true;
                     Snapshot(window, root, "catalog-original");
+                    EditProfile(window, editor =>
+                    {
+                        Click(editor.NewProfile);
+                        editor.ProfileName.Text = "Лекции";
+                        editor.Quality.SelectedIndex = 4;
+                        editor.Container.SelectedIndex = 1;
+                        editor.Metadata.IsChecked = true;
+                        editor.Subtitles.SelectedIndex = 2;
+                        editor.Rate.Text = "2M";
+                        editor.Flags.Text = "--concurrent-fragments 4 --write-thumbnail";
+                        Snapshot(editor, root, "profile-original");
+                        editor.FlagsTab.IsChecked = true;
+                        Snapshot(editor, root, "flags-original");
+                        editor.Close();
+                    });
                     window.DarkChoice.IsChecked = true;
                     Snapshot(window, root, "catalog-dark");
                     Check(IsDark(window) && window.Videos.SelectedItem == current && window.DownloadButton.IsEnabled,
@@ -266,6 +322,15 @@ static class Program
                 Snapshot(window, root, "list");
                 Check(window.Videos.SelectedItem is Video { Id: "jNQXAC9IVRw" }
                      && window.DownloadButton.IsEnabled, "Selected Me at the zoo");
+                EditProfile(window, editor =>
+                {
+                    editor.Quality.SelectedIndex = Array.IndexOf(DownloadProfile.Heights, 360);
+                    editor.Container.SelectedIndex = 1;
+                    editor.Metadata.IsChecked = true;
+                    editor.Flags.Text = "--concurrent-fragments 2 --no-mtime";
+                    editor.Rate.Text = "2M";
+                    Click(editor.ApplyOnce);
+                });
                 var descriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
                 bool sawProgress = false;
                 descriptor.AddValueChanged(window.MiniSpeed, (_, _) =>
@@ -279,6 +344,8 @@ static class Program
                 await Task.Delay(200);
                 Console.WriteLine(window.Status.Text);
                 Snapshot(window, root, "result");
+                Check(store.Jobs().Single().Profile?.MaxHeight == 360 && store.Jobs().Single().FilePath?.EndsWith(".mp4") == true,
+                    "Live one-off MP4 profile");
                 Check(window.ShowButton.Visibility == Visibility.Visible &&
                       Directory.GetFiles(Path.Combine(folder, "jawed", "Без плейлиста")).Any(f =>
                           f.Contains("[jNQXAC9IVRw]") && !f.EndsWith(".part")), "Downloaded in WPF");
@@ -352,6 +419,19 @@ static class Program
 
     static void Click(System.Windows.Controls.Primitives.ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    static void EditProfile(MainWindow owner, Action<ProfileWindow> action)
+    {
+        var edit = owner.Dispatcher.InvokeAsync(() =>
+        {
+            var editor = owner.OwnedWindows.OfType<ProfileWindow>().Single();
+            try { action(editor); }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(owner.EditProfile);
+        if (!edit.Task.IsCompleted) throw new Exception("Profile window failed to open: " + owner.Status.Text);
+        edit.Task.GetAwaiter().GetResult();
+    }
+
     static bool IsDark(Window window) => ((SolidColorBrush)window.Background).Color.R < 128;
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
@@ -377,7 +457,7 @@ static class Program
         Console.WriteLine(window.Status.Text);
     }
 
-    static void Snapshot(MainWindow window, string folder, string name)
+    static void Snapshot(Window window, string folder, string name)
     {
         var grid = (FrameworkElement)window.Content;
         grid.UpdateLayout();

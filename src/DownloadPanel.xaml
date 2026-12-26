@@ -112,6 +112,17 @@
                                 <TextBlock Text="{Binding Title}" ToolTip="{Binding Title}" TextTrimming="CharacterEllipsis"
                                            FontSize="15" FontWeight="SemiBold" Margin="0,6,0,4" />
                                 <TextBlock Style="{StaticResource Small}" Text="{Binding Info}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding ProfileLabel}" ToolTip="{Binding ProfileLabel}" TextTrimming="CharacterEllipsis">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Small}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProfileLabel}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                                 <TextBlock Style="{StaticResource Small}" Text="{Binding Location}" ToolTip="{Binding Location}"
                                            TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
                                 <TextBlock Foreground="{DynamicResource Error}" Text="{Binding Error}" ToolTip="{Binding Error}"

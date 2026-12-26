@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.IO;
+using System.Text.Json;
 
 namespace YtDlpManager;
 
@@ -25,7 +26,7 @@ internal sealed partial class CatalogStore
         """);
 
     const string JobsSql = """
-        SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported
+        SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported,ProfileJson
         FROM Downloads
         """;
 
@@ -33,7 +34,8 @@ internal sealed partial class CatalogStore
         r[3] as string, r.GetString(4), r[5] as string, r.GetString(6), r.GetString(7),
         Enum.Parse<DownloadState>(r.GetString(8)), DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)),
         r.IsDBNull(10) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(10)), r[11] as string,
-        r[12] as long?, r[13] as string, r.GetBoolean(14));
+        r[12] as long?, r[13] as string, r.GetBoolean(14),
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<DownloadProfile>(r.GetString(15)));
 
     static DownloadJob? One(SqliteTransaction tx, string condition, params (string, object?)[] args)
     {
@@ -104,24 +106,46 @@ internal sealed partial class CatalogStore
         ORDER BY State='Completed', Id DESC
         """, ("$id", id));
 
-    public (int Added, int Skipped) Enqueue(IEnumerable<Video> videos, string root, Channel? channel, Playlist? playlist)
+    static (string Name, string Folder) Destination(SqliteTransaction tx, Video video, string root, Channel? channel, Playlist? playlist)
+    {
+        var (ownerId, ownerName) = channel is null ? ResolveChannel(tx, video.Id, video.Author) : (channel.Id, channel.Name);
+        var channelDir = DirectoryName(tx, "", ownerId, ownerName);
+        var playlistDir = playlist == null ? null : DirectoryName(tx, ownerId, playlist.Id, playlist.Title);
+        return (ownerName, DownloadPaths.Folder(root, channelDir, playlistDir));
+    }
+
+    public DownloadJob PreviewJob(Video video, string root, Channel? channel, Playlist? playlist)
     {
         root = DownloadPaths.Root(root);
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var (name, folder) = Destination(tx, video, root, channel, playlist);
+        // A preview must not reserve a directory name or a video ID.
+        tx.Rollback();
+        return new(0, video.Id, video.Title, video.Thumbnail, name, playlist?.Title, root, folder,
+            DownloadState.Queued, DateTimeOffset.UtcNow, null, null, null, null, false);
+    }
+
+    public (int Added, int Skipped) Enqueue(IEnumerable<Video> videos, string root, Channel? channel, Playlist? playlist,
+        DownloadProfile? profile = null)
+    {
+        root = DownloadPaths.Root(root);
+        profile ??= Profiles(new(channel?.Id ?? "", playlist?.Id ?? "")).Effective;
+        profile.Arguments();
+        var snapshot = JsonSerializer.Serialize(profile);
         using var db = Open();
         using var tx = db.BeginTransaction();
         int added = 0, skipped = 0;
         foreach (var video in videos)
         {
             if (!video.CanDownload || Protected(tx, video.Id) != null) { skipped++; continue; }
-            var (ownerId, ownerName) = channel is null ? ResolveChannel(tx, video.Id, video.Author) : (channel.Id, channel.Name);
-            var channelDir = DirectoryName(tx, "", ownerId, ownerName);
-            var playlistDir = playlist == null ? null : DirectoryName(tx, ownerId, playlist.Id, playlist.Title);
-            string folder = DownloadPaths.Folder(root, channelDir, playlistDir);
+            var (ownerName, folder) = Destination(tx, video, root, channel, playlist);
             Execute(tx, """
-                INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State)
-                VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued')
+                INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
+                VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued',$profile)
                 """, ("$id", video.Id), ("$title", video.Title), ("$image", video.Thumbnail),
-                ("$channel", ownerName), ("$playlist", playlist?.Title), ("$root", root), ("$folder", folder));
+                ("$channel", ownerName), ("$playlist", playlist?.Title), ("$root", root), ("$folder", folder),
+                ("$profile", snapshot));
             added++;
         }
         tx.Commit();
@@ -175,8 +199,8 @@ internal sealed partial class CatalogStore
             folder = DownloadPaths.Folder(job.Root, DirectoryName(tx, "", ownerId, name), null);
         }
         Execute(tx, """
-            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State)
-            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued' FROM Downloads WHERE Id=$id
+            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
+            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued',ProfileJson FROM Downloads WHERE Id=$id
             """, ("$id", job.Id), ("$folder", folder));
         tx.Commit();
     }

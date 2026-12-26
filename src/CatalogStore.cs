@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 2) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 3) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -89,6 +89,7 @@ internal sealed partial class CatalogStore
             foreach (var channel in legacy) UpsertChannel(tx, channel);
         }
         if (current < 2) CreateDownloads(tx);
+        if (current < 3) CreateProfiles(tx);
         tx.Commit();
     }
 
@@ -121,6 +122,7 @@ internal sealed partial class CatalogStore
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
+        Execute(tx, "DELETE FROM ProfileSelections WHERE ChannelId=$id", ("$id", channelId));
         Execute(tx, "DELETE FROM Channels WHERE Id=$id", ("$id", channelId));
         RemoveOrphans(tx);
         tx.Commit();

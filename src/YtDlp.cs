@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace YtDlpManager;
 
@@ -80,21 +81,53 @@ public sealed class YtDlp
     [
         "--no-simulate", "--no-playlist", "--no-overwrites", "--windows-filenames",
         "--match-filters", "!is_live & live_status!=?is_upcoming",
+        .. (job.Profile ?? DownloadProfile.Best).Arguments(),
         "-P", job.Folder, "-o", DownloadPaths.Template(job),
         "--progress", "--newline", "--progress-delta", "0.3",
         "--progress-template", "download:" + ProgressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
         "--progress-template", "postprocess:" + Processing,
-        "--print", "after_move:" + FilePrefix + "%(filepath)j"
+        "--print", "after_move:" + FilePrefix + "%(filepath)j",
+        "--", $"https://www.youtube.com/watch?v={job.VideoId}"
     ];
+
+    static IEnumerable<string> ProcessArguments(string[] args)
+    {
+        yield return "--ignore-config";
+        yield return "--encoding";
+        yield return "utf-8";
+        yield return "--no-color";
+        foreach (var (key, value) in new[] { ("--socket-timeout", "20"), ("--extractor-retries", "2"), ("--retries", "3") })
+        {
+            if (args.Contains(key)) continue;
+            yield return key;
+            yield return value;
+        }
+        foreach (var arg in args) yield return arg;
+    }
+
+    // PowerShell representation for display only. Execution always uses ArgumentList.
+    static string QuoteForPowerShell(string argument)
+    {
+        if (argument.StartsWith('-') && argument.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+            return argument;
+        // PowerShell recognizes typographic apostrophes in video titles as delimiters too.
+        return "'" + Regex.Replace(argument, @"['\u2018-\u201B]", "$0$0") + "'";
+    }
+
+    internal static string PreviewCommand(DownloadJob job) =>
+        "yt-dlp.exe " + string.Join(" ", ProcessArguments(DownloadOptions(job)).Select(QuoteForPowerShell));
 
     internal async Task<string> DownloadAsync(DownloadJob job, IProgress<Transfer> progress, CancellationToken token)
     {
+        var args = DownloadOptions(job);
         Directory.CreateDirectory(job.Folder);
-        var url = $"https://www.youtube.com/watch?v={job.VideoId}";
-        var output = await RunAsync([.. DownloadOptions(job), "--", url], progress, token);
+        var output = await RunAsync(args, progress, token);
         var file = CompletedFile(output, job.Folder);
         if (DownloadPaths.IdFromPath(file) != job.VideoId)
             throw new InvalidDataException("Идентификатор итогового файла не совпадает с заданием.");
+        if (job.Profile is { Container: not "auto" } profile &&
+            !Path.GetExtension(file).Equals("." + profile.Container, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("yt-dlp не создал запрошенный контейнер. Проверьте установку FFmpeg.");
         return file;
     }
 
@@ -135,8 +168,7 @@ public sealed class YtDlp
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        foreach (var arg in new[] { "--ignore-config", "--encoding", "utf-8", "--no-color",
-                     "--socket-timeout", "20", "--extractor-retries", "2", "--retries", "3" }.Concat(args))
+        foreach (var arg in ProcessArguments(args))
             start.ArgumentList.Add(arg);
 
         using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить yt-dlp.");
@@ -159,6 +191,8 @@ public sealed class YtDlp
                 reason = "Не удалось подключиться к YouTube. Проверьте соединение и повторите попытку.";
             if (reason.Contains("does not have a videos tab", StringComparison.OrdinalIgnoreCase))
                 reason = "На канале нет вкладки «Видео». В этой версии доступны обычные публикации.";
+            if (reason.Contains("Requested format is not available", StringComparison.OrdinalIgnoreCase))
+                reason = "Для ролика нет подходящего потока. Выберите «Авто» или измените ограничение качества и добавьте ролик заново.";
             throw new InvalidOperationException(reason);
         }
         return await stdout;
