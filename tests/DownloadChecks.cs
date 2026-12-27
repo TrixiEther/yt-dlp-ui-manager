@@ -85,7 +85,10 @@ static class DownloadChecks
             var folder = Path.Combine(target, "nested");
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(folder, $"Видео [{V(8).Id}].mp4"), "fixture");
-            Check(store.Import(target, default) == 1 && store.Import(target, default) == 0, "Idempotent recursive import");
+            var preview = store.PreviewFolder(target, null, default);
+            var chosen = new HashSet<string> { V(8).Id };
+            Check(preview.NewCount == 1 && store.Import(preview, chosen, default) == 1
+                && store.Import(preview, chosen, default) == 0, "Idempotent recursive import");
             var imported = store.Jobs().First();
             File.Move(imported.FilePath!, imported.FilePath + ".moved");
             store.Retry(imported, replaceMissing: true);

@@ -68,6 +68,7 @@ static class Program
         File.Delete(path);
         CheckStore(root, page);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
+        CollectionChecks.Run(root);
         ProfileChecks.Run(root);
         TrackingChecks.Run(root).GetAwaiter().GetResult();
         AutomationChecks.Run(root).GetAwaiter().GetResult();
@@ -97,6 +98,7 @@ static class Program
                 Snapshot(window, root, "start");
                 if (args.Contains("--offline"))
                 {
+                    await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");
                     new Preferences([page.Channel], page.Channel.Id, folder, Appearance.Dark).Save(legacyFile);
                     var migrated = new MainWindow(legacyFile);
@@ -646,6 +648,90 @@ static class Program
     }
 
     static void Click(System.Windows.Controls.Primitives.ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    static async Task CheckCollectionWindow(string root)
+    {
+        string path = Path.Combine(root, "folderUI"), media = Path.Combine(path, "Архив лекций");
+        var channel = new Channel("UC0000000000000000000001", "Лекции о природе");
+        var db = new CatalogStore(path);
+        db.Initialize([channel]);
+        db.SavePlaylists(channel.Id, [], default);
+        db.ReplaceVideos(channel, null, Enumerable.Range(1, 10).Select(CollectionChecks.Video).ToList(), default);
+        for (int i = 1; i <= 8; i++) CollectionChecks.FileFor(media, i);
+        CollectionChecks.FileFor(media, 45);
+        db.SetChannelFolder(channel.Id, new(media, true));
+        var settings = Path.Combine(path, "settings.json");
+        new Preferences(null, channel.Id, media, Appearance.Original).Save(settings);
+        var ui = new MainWindow(settings) { ShowActivated = false, Opacity = 0, ShowInTaskbar = false };
+        ui.Show();
+        await WaitForIdle(ui);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        async Task Until(Func<bool> done)
+        {
+            while (!done()) await Task.Delay(50, timeout.Token);
+        }
+        await Until(() => !ui.ScanningFolders && ui.CollectionSummary.Text.Contains("0 из 10"));
+        Check(ui.CollectionButtonLabel.Text == "К импорту · 8" && db.Jobs().Count == 0,
+            "WPF startup scan presents matches without importing");
+        Snapshot(ui, root, "collection-before");
+        var inspect = ui.Dispatcher.InvokeAsync(() =>
+        {
+            var dialog = ui.OwnedWindows.OfType<CollectionWindow>().Single();
+            try
+            {
+                Check(dialog.Matches.Items.Count == 8 && dialog.ApplyButton.IsEnabled && dialog.Automatic.IsChecked == true,
+                    "WPF channel preview and persisted automatic scan");
+                Snapshot(dialog, root, "collection-preview");
+                dialog.Category.SelectedIndex = 2;
+                Check(dialog.Matches.Items.Count == 1 && !dialog.ApplyButton.IsEnabled, "WPF excluded files are read-only");
+                dialog.Category.SelectedIndex = 0;
+                Click(dialog.ToggleAll);
+                Check(!dialog.ApplyButton.IsEnabled, "WPF empty selection cannot import");
+                Click(dialog.ToggleAll);
+                dialog.Width = dialog.MinWidth;
+                dialog.Height = dialog.MinHeight;
+                Snapshot(dialog, root, "collection-preview-small");
+                Click(dialog.ApplyButton);
+            }
+            catch { dialog.Close(); throw; }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(ui.CollectionButton);
+        await inspect.Task;
+        await Until(() => ui.CollectionSummary.Text.Contains("8 из 10"));
+        Check(ui.SavedProgress.Value == 80 && db.Jobs().Count == 8, "WPF counters after import");
+        ui.HideSaved.IsChecked = true;
+        Click(ui.HideSaved);
+        await Until(() => ui.Videos.Items.Count == 2);
+        Check(ui.Videos.Items.Cast<Video>().First().Id == CollectionChecks.Video(9).Id, "WPF unsaved filter");
+        Snapshot(ui, root, "collection-after");
+        ui.Width = ui.MinWidth;
+        ui.Height = ui.MinHeight;
+        ui.ChannelInput.Text = "@example";
+        await Task.Delay(100);
+        Snapshot(ui, root, "collection-small");
+        Check(ui.ScanOnAdd.IsVisible && ui.CollectionButton.IsVisible, "WPF add-time scan option and compact view");
+        ui.Close();
+        var manual = new CollectionWindow(db, channel, media, Appearance.Dark)
+            { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
+        manual.Show();
+        await Until(() => !manual.IsBusy);
+        Check(manual.Preview is { NewCount: 0 } && !manual.ApplyButton.IsEnabled, "Manual rescan has no duplicates");
+        manual.Automatic.IsChecked = false;
+        Click(manual.Automatic);
+        Check(!db.ChannelFolders()[channel.Id].AutoScan, "Disable automatic scans independently");
+        Click(manual.Unlink);
+        Check(db.ChannelFolders().Count == 0 && db.Jobs().Count == 8 && !manual.ScanButton.IsEnabled,
+            "WPF unlink keeps history");
+        manual.Close();
+        var global = new CollectionWindow(db, null, media, Appearance.Light)
+            { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
+        global.Show();
+        await Until(() => !global.IsBusy);
+        Check(global.Preview is { NewCount: 1 } && global.Category.Items.Count == 3 && global.Matches.Items.Count == 1,
+            "Global preview includes other channels and allows cancellation");
+        global.Close();
+        Check(db.Jobs().Count == 8, "Closing a preview without confirmation preserves history");
+    }
 
     static void EditProfile(MainWindow owner, Action<ProfileWindow> action)
     {

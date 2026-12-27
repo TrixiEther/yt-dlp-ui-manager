@@ -107,6 +107,7 @@ public partial class MainWindow
     {
         if (closed || exitRequested) return;
         IndexChanged(watch.Channel.Id);
+        if (watch.Playlist == null) ScheduleFolderScan(watch.Channel.Id);
         if (currentPlaylist?.Id == watch.Playlist?.Id && currentPlaylist != null && SelectedChannel?.Id == watch.Channel.Id)
             RenderCatalog(preserve: true);
         string info = result.Baseline ? "Первый список сохранён. Уведомления придут только о новых видео."

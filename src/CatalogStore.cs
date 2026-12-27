@@ -101,6 +101,13 @@ internal sealed partial class CatalogStore
             CREATE INDEX FeedUnread ON News(Unread,Added);
             PRAGMA user_version=6;
             """);
+        // Optional per-channel settings. Older 0.8 installations can still read this catalog.
+        Execute(tx, """
+            CREATE TABLE IF NOT EXISTS ChannelFolders(
+                ChannelId TEXT PRIMARY KEY REFERENCES Channels(Id) ON DELETE CASCADE,
+                Directory TEXT NOT NULL, AutoScan INTEGER NOT NULL CHECK(AutoScan IN (0,1))
+            )
+            """);
         tx.Commit();
     }
 
@@ -303,7 +310,6 @@ internal sealed partial class CatalogStore
             columns += ",n.Added,n.Unread,(SELECT group_concat(s.Label,'  ·  ') FROM NewsSources s WHERE s.VideoId=v.Id)";
             from.Append(" FROM News n JOIN Videos v ON n.VideoId=v.Id WHERE 1");
             if (unreadOnly) from.Append(" AND n.Unread=1");
-            if (hideSaved) from.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
             count = "SELECT COUNT(*) FROM News" + (unreadOnly ? " WHERE Unread=1" : "");
         }
         else if (channelId != null)
@@ -323,6 +329,7 @@ internal sealed partial class CatalogStore
                 """;
         }
 
+        if (hideSaved) from.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
         int i = 0;
         foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
         {
@@ -331,7 +338,7 @@ internal sealed partial class CatalogStore
             command.Parameters.AddWithValue(parameter, word);
         }
         // Count and return the page from one consistent snapshot, without sorting the entire catalog.
-        command.CommandText = i > 0 || feed && hideSaved ? "SELECT COUNT(*)" + from : count;
+        command.CommandText = i > 0 || hideSaved ? "SELECT COUNT(*)" + from : count;
         int total = knownTotal ?? Convert.ToInt32(command.ExecuteScalar());
         token.ThrowIfCancellationRequested();
         var order = feed ? "n.Added DESC,n.rowid DESC" : channelId == null ? "v.rowid" : "l.Position";

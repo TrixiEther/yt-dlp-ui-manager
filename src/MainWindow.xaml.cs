@@ -167,6 +167,7 @@ public partial class MainWindow : Window
                 IndexLabel.Text = message;
             };
             indexer.Changed += IndexChanged;
+            indexer.Indexed += ScheduleFolderScan;
             indexer.Failed += message => { if (!closed && operation == null) SetStatus(message, true); };
             var incomplete = store.IncompleteChannels();
             foreach (var channel in channels.Where(c => incomplete.Contains(c.Id)).ToArray())
@@ -177,6 +178,7 @@ public partial class MainWindow : Window
         if (!closeAfterCancel && !closed)
         {
             StartDownloads();
+            StartCollection();
             StartTracking();
             if (pendingTrayStart)
             {
@@ -226,7 +228,7 @@ public partial class MainWindow : Window
             }
             return;
         }
-        scan?.Cancel();
+        foreach (var search in runningScans.Values.ToArray()) search.Cancel();
         tray?.Dispose();
         tray = null;
         queue?.Dispose();
@@ -258,7 +260,7 @@ public partial class MainWindow : Window
         Welcome.Visibility = channels.Count == 0 && !feed ? Visibility.Visible : Visibility.Collapsed;
         Catalog.Visibility = channels.Count == 0 && !feed ? Visibility.Collapsed : Visibility.Visible;
         AllVideosButton.SetResourceReference(BackgroundProperty, channel == null && !feed ? "Soft" : "Sidebar");
-        FeedFilters.Visibility = ReadAll.Visibility = CheckFeed.Visibility = SubscriptionsButton.Visibility =
+        UnreadOnly.Visibility = ReadAll.Visibility = CheckFeed.Visibility = SubscriptionsButton.Visibility =
             feed ? Visibility.Visible : Visibility.Collapsed;
         ChannelTabs.Visibility = channel == null ? Visibility.Collapsed : Visibility.Visible;
         ShowSection(false);
@@ -277,6 +279,7 @@ public partial class MainWindow : Window
         SearchBox.Clear();
         searchDelay.Stop();
         limit = YouTube.PageSize;
+        UpdateCollectionBar();
         RefreshTracking();
         RenderCatalog();
     }
@@ -286,6 +289,7 @@ public partial class MainWindow : Window
         if (closed) return;
         var old = channels.FirstOrDefault(c => c.Id == id);
         if (old == null) return;
+        RefreshTotals();
         var selected = SelectedChannel;
         var channel = store.Channels().Single(c => c.Id == id);
         if (channel != old)
@@ -336,7 +340,7 @@ public partial class MainWindow : Window
                 VideoResults Read() => store.Search(channel?.Id, playlist, query, page, feed, unread, hide,
                     offset, cached, request.Token);
                 VideoResults results;
-                if (query.Length > 0)
+                if (query.Length > 0 || hide)
                 {
                     filtering = request;
                     DownloadButton.IsEnabled = MoreButton.IsEnabled = false;
@@ -366,6 +370,7 @@ public partial class MainWindow : Window
             }
             EmptyPage.Text = total > 0 ? "" : query.Length > 0 ? "Ничего не найдено. Измените запрос."
                 : showingNews ? FeedHint()
+                : !listingPlaylists && HideSaved.IsChecked == true ? "Нет видео без отметки о скачивании. Снимите фильтр «Не скачано»."
                 : listingPlaylists ? store.State(channel!.Id).HasPlaylists ? "У канала нет публичных плейлистов." : "Список плейлистов ещё не загружен."
                 : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
             UpdateControls();
@@ -430,6 +435,7 @@ public partial class MainWindow : Window
         AllVideosButton.IsEnabled = ready && channels.Count > 0;
         ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
         RefreshButton.IsEnabled = ready && engine != null;
+        CollectionBar.IsEnabled = ScanOnAdd.IsEnabled = ready;
         DownloadsButton.IsEnabled = ready && storageReady;
         NewsButton.IsEnabled = FollowButton.IsEnabled = ready && storageReady;
         UpdateDownloadAction();
@@ -583,10 +589,17 @@ public partial class MainWindow : Window
         if (old == null) channels.Add(channel);
         else channels[channels.IndexOf(old)] = channel;
         SelectChannel(channel);
-        if (add) ChannelInput.Clear();
+        bool bind = add && ScanOnAdd.IsChecked == true;
+        if (add)
+        {
+            ChannelInput.Clear();
+            ScanOnAdd.IsChecked = false;
+        }
         SetStatus("Выберите ролик или откройте плейлисты канала.");
         Save();
-        if (indexer != null) _ = indexer.EnqueueAsync(channel, refreshPlaylists: true);
+        RefreshTotals();
+        try { if (bind) BindOnAdd(channel); }
+        finally { if (indexer != null) _ = indexer.EnqueueAsync(channel, refreshPlaylists: true); }
     });
 
     void Remove_Click(object sender, RoutedEventArgs e)
@@ -598,6 +611,10 @@ public partial class MainWindow : Window
         foreach (var watch in watches.Where(w => w.Channel.Id == channel.Id)) monitor?.Cancel(watch.Id);
         try { store.Remove(channel.Id); }
         catch (Exception ex) { SetStatus(ex.Message, true); return; }
+        CancelFolderScan(channel.Id);
+        previews.Remove(channel.Id);
+        folders.Remove(channel.Id);
+        RefreshTotals();
         updatingChannels = true;
         channels.Remove(channel);
         SelectChannel(channels.FirstOrDefault());

@@ -139,6 +139,11 @@ static class ReleaseChecks
         Check(last.Rows.Single().Id == videos.Last().Id &&
             db.Search(channel.Id, null, "", 30, offset: 99990).Rows.SequenceEqual(videos.TakeLast(10)),
             "100k catalog search and final page");
+        timer.Restart();
+        Check(db.CollectionStats()[channel.Id] == new ChannelStats(100000, 0)
+            && db.Search(channel.Id, null, "", 30, hideSaved: true, offset: 99990) is { Total: 100000, Rows.Count: 10 },
+            "100k channel collection summary and unsaved final page");
+        Console.WriteLine($"100000 collection stats and filter {timer.ElapsedMilliseconds} ms");
         db.SavePage(new Page(channel, [videos[31], videos[1]], true), default);
         var first = db.Search(channel.Id, null, "", 3);
         Check(first.Total == 100000 && first.Rows.SequenceEqual([videos[31],videos[1],videos[0]]),

@@ -10,6 +10,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
 
     public event Action<string>? Progress;
     public event Action<string>? Changed;
+    public event Action<string>? Indexed;
     public event Action<string>? Failed;
     internal DiagnosticLog? Log { get; init; }
 
@@ -78,6 +79,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
                     token.ThrowIfCancellationRequested();
                     Changed?.Invoke(channel.Id);
                 }
+                Indexed?.Invoke(channel.Id);
             }
             finally { slot.Release(); }
         }

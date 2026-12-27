@@ -69,7 +69,7 @@ static class TrackingChecks
             "Unread filter and search");
         string file = Path.Combine(path, $"Выпуск [{V(6).Id}].mp4");
         File.WriteAllText(file, "fixture");
-        restart.Import(path, default);
+        restart.Import(restart.PreviewFolder(path, null, default), new HashSet<string> { V(6).Id }, default);
         Check(restart.Search(null, null, "", 20, true, false, true).Total == 1, "Saved items hidden from feed");
         restart.MarkRead();
         contents = [V(1)];

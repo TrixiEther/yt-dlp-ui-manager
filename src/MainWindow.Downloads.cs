@@ -21,7 +21,6 @@ public sealed class DownloadLabelConverter : IMultiValueConverter
 public partial class MainWindow
 {
     DownloadQueue? queue;
-    CancellationTokenSource? scan;
     readonly Dictionary<long, FileState> fileStates = [];
     Dictionary<string, DownloadJob> byVideo = [];
     List<DownloadJob> jobs = [];
@@ -70,9 +69,18 @@ public partial class MainWindow
         if (closed) return;
         var previous = runningJob;
         runningJob = queue?.Current?.Id;
+        var oldSaved = jobs.Count(j => j.State == DownloadState.Completed);
         jobs = store.Jobs();
+        bool changed = oldSaved != jobs.Count(j => j.State == DownloadState.Completed);
         RenderDownloads();
-        if (showingNews && HideSaved.IsChecked == true) RenderCatalog(preserve: true);
+        if (changed)
+        {
+            foreach (var id in previews.Where(pair => pair.Value.Files.Any(m => m.CanImport &&
+                byVideo.GetValueOrDefault(m.VideoId!) is { State: DownloadState.Completed })).Select(p => p.Key).ToList())
+                previews.Remove(id);
+            RefreshTotals();
+            if (!listingPlaylists && HideSaved.IsChecked == true) RenderCatalog(preserve: true);
+        }
         if (previous != null && previous != runningJob && jobs.Find(j => j.Id == previous) is { } finished)
         {
             if (finished.CanOpen)
@@ -206,7 +214,7 @@ public partial class MainWindow
         DownloadsButton.SetResourceReference(BackgroundProperty, "Soft");
         AllVideosButton.SetResourceReference(BackgroundProperty, "Sidebar");
         Transfers.Select(history);
-        if (scan == null) NotifyDownloads(queue == null ? "Обработчик очереди недоступен."
+        NotifyDownloads(queue == null ? "Обработчик очереди недоступен."
             : queue.Paused ? "Очередь на паузе. Нажмите «Продолжить»."
             : jobs.Any(j => j.Active && j.Schedule != null) ? "Сначала идут ручные загрузки. Автоматические стартуют по местному времени при достаточном месте на диске."
             : "Задания выполняются по одному. Одинаковые ID пропускаются.",
@@ -279,7 +287,7 @@ public partial class MainWindow
                     NotifyDownloads("Путь к файлу обновлён.");
                     break;
                 case "import":
-                    await ImportDownloadsAsync();
+                    ImportDownloads();
                     break;
                 default: NotifyDownloads("Для этого действия требуется активный обработчик очереди.", true); break;
             }
@@ -287,29 +295,15 @@ public partial class MainWindow
         catch (Exception ex) { NotifyDownloads(ex.Message, true); }
     }
 
-    async Task ImportDownloadsAsync()
+    void ImportDownloads()
     {
-        if (scan != null) { scan.Cancel(); return; }
         var picker = new OpenFolderDialog { Title = "Найти ролики с [ID] в имени файла" };
         if (Directory.Exists(Folder.Text)) picker.InitialDirectory = Folder.Text;
         if (picker.ShowDialog(this) != true) return;
-        using var cts = new CancellationTokenSource();
-        scan = cts;
-        Transfers.Import.Content = "Остановить поиск";
-        NotifyDownloads("Ищем файлы с YouTube ID в выбранной папке и её подпапках…");
-        try
-        {
-            int added = await Task.Run(() => store.Import(picker.FolderName, cts.Token), cts.Token);
-            if (closed) return;
-            SyncDownloads();
-            Transfers.Select(true);
-            NotifyDownloads($"Добавлено в историю — {added}. Файлы остались на своих местах.");
-        }
-        catch (OperationCanceledException) { NotifyDownloads("Поиск отменён."); }
-        finally
-        {
-            scan = null;
-            Transfers.Import.Content = "Найти скачанные";
-        }
+        var dialog = new CollectionWindow(store, null, picker.FolderName, theme.Choice) { Owner = this };
+        dialog.ShowDialog();
+        if (closed || !dialog.Confirmed) return;
+        Transfers.Select(true);
+        AfterPreview(dialog);
     }
 }

@@ -124,7 +124,7 @@ internal static class DownloadPaths
         return null;
     }
 
-    public static IEnumerable<string> Scan(string directory, CancellationToken token)
+    public static IEnumerable<string> MediaFiles(string directory, CancellationToken token)
     {
         var options = new EnumerationOptions
         {
@@ -134,7 +134,7 @@ internal static class DownloadPaths
         foreach (var path in Directory.EnumerateFiles(directory, "*", options))
         {
             token.ThrowIfCancellationRequested();
-            if (IdFromPath(path) != null && Inspect(path) == FileState.Present) yield return path;
+            if (Media.Contains(Path.GetExtension(path))) yield return path;
         }
     }
 

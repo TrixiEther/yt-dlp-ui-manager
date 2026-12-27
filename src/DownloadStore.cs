@@ -271,31 +271,4 @@ internal sealed partial class CatalogStore
             ("$path", path), ("$size", new FileInfo(path).Length), ("$id", job.Id));
         tx.Commit();
     }
-
-    public int Import(string directory, CancellationToken token)
-    {
-        var files = DownloadPaths.Scan(directory, token).DistinctBy(DownloadPaths.IdFromPath).ToArray();
-        using var db = Open();
-        using var tx = db.BeginTransaction();
-        int imported = 0;
-        foreach (var path in files)
-        {
-            token.ThrowIfCancellationRequested();
-            var id = DownloadPaths.IdFromPath(path)!;
-            if (Protected(tx, id) != null) continue;
-            var title = Path.GetFileNameWithoutExtension(path)[..^13].Trim();
-            Execute(tx, """
-                INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Root,Folder,State,Ended,FilePath,Bytes,Imported)
-                VALUES($id,COALESCE((SELECT Title FROM Videos WHERE Id=$id),$title),
-                    (SELECT Thumbnail FROM Videos WHERE Id=$id),
-                    COALESCE((SELECT Author FROM Videos WHERE Id=$id),'Локальный файл'),
-                    $folder,$folder,'Completed',unixepoch(),$path,$size,1)
-                """, ("$id", id), ("$title", title.Length > 0 ? title : id), ("$folder", directory),
-                ("$path", path), ("$size", new FileInfo(path).Length));
-            imported++;
-        }
-        token.ThrowIfCancellationRequested();
-        tx.Commit();
-        return imported;
-    }
 }
