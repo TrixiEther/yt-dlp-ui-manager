@@ -7,6 +7,8 @@ namespace YtDlpManager;
 public partial class MainWindow
 {
     readonly bool enableTray;
+    readonly StartupShortcut shortcut;
+    bool pendingTrayStart;
     readonly ScanSource? scanSource;
     readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     List<Watch> watches = [];
@@ -31,7 +33,8 @@ public partial class MainWindow
             try
             {
                 tray = new TrayIcon(RestoreWindow, () => { RestoreWindow(); if (IsEnabled) ShowNews(); },
-                    () => CheckNow(), () => { RestoreWindow(); if (IsEnabled) ShowSubscriptions(); }, ExitFromTray);
+                    () => CheckNow(), () => { RestoreWindow(); if (IsEnabled) ShowSubscriptions(); },
+                    () => { RestoreWindow(); if (IsEnabled) ShowDiagnostics(); }, ExitFromTray);
                 tray.BalloonShown += () => NotificationShown?.Invoke();
                 ToTray.Visibility = Visibility.Visible;
                 StateChanged += (_, _) =>
@@ -40,7 +43,7 @@ public partial class MainWindow
                     else restoreState = WindowState;
                 };
             }
-            catch (Exception ex) { SetStatus("Трей недоступен. " + ex.Message, true); }
+            catch (Exception ex) { log.Error(Area.App, ex); SetStatus("Трей недоступен. " + ex.Message, true); }
         }
         KeepInTray.IsEnabled = Subscriptions.TestNotification.IsEnabled = tray != null;
         Subscriptions.TestNotification.Click += (_, _) =>
@@ -54,7 +57,7 @@ public partial class MainWindow
         };
         if (scanSource != null || engine != null)
         {
-            monitor = new UpdateMonitor(store, scanSource ?? UpdateMonitor.YouTubeScan(store, engine!), () => DateTimeOffset.UtcNow);
+            monitor = new UpdateMonitor(store, scanSource ?? UpdateMonitor.YouTubeScan(store, engine!), () => DateTimeOffset.UtcNow) { Log = log };
             monitor.Changed += RefreshTracking;
             monitor.Completed += Checked;
             monitor.Failed += message => TrackingMessage(message, true);
@@ -87,16 +90,17 @@ public partial class MainWindow
             foreach (var watch in watches.Where(w => w.Waiting > 0))
             {
                 try { added += store.QueueCandidates(watch); }
-                catch (Exception ex) { TrackingMessage($"Автозагрузка · {watch.Name} · {ex.Message}", true); }
+                catch (Exception ex) { log.Error(Area.Automation, ex, watch.Id); TrackingMessage($"Автозагрузка · {watch.Name} · {ex.Message}", true); }
             }
             RefreshTracking();
             if (added > 0)
             {
+                log.Write(Area.Automation, Activity.Complete);
                 SyncDownloads();
                 TrackingMessage($"Добавлено по правилам — {added}. Расписание видно в загрузках.");
             }
         }
-        if (jobs.Any(j => j.Active && j.Schedule != null)) queue.Wake();
+        if (jobs.Any(j => j.Active && (j.Schedule != null || j.NetworkDue != null))) queue.Wake();
     }
 
     void Checked(Watch watch, CheckResult result)
@@ -270,6 +274,22 @@ public partial class MainWindow
 
     void Tray_Click(object sender, RoutedEventArgs e) => HideInTray();
 
+    void Diagnostics_Click(object sender, RoutedEventArgs e) => ShowDiagnostics();
+
+    void ShowDiagnostics()
+    {
+        var window = new DiagnosticsWindow(log, shortcut, EngineLabel.Text, theme.Choice) { Owner = this };
+        if (window.ShowDialog() == true) ExitFromTray();
+    }
+
+    void RevealStartup()
+    {
+        if (!pendingTrayStart) return;
+        pendingTrayStart = false;
+        Opacity = 1;
+        ShowActivated = ShowInTaskbar = true;
+    }
+
     void HideInTray()
     {
         if (tray == null || exitRequested) return;
@@ -280,6 +300,7 @@ public partial class MainWindow
     internal void RestoreWindow()
     {
         if (closed || exitRequested) return;
+        RevealStartup();
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = restoreState;
         Activate();

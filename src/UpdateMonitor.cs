@@ -17,6 +17,7 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
     public event Action<string>? Failed;
     public event Action<int, string>? Alert;
     public event Action? SweepFinished;
+    internal DiagnosticLog? Log { get; init; }
 
     public static ScanSource YouTubeScan(CatalogStore store, YtDlp engine) => async (watch, full, token) =>
     {
@@ -89,6 +90,7 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
                     }
                     var time = clock();
                     var result = await Task.Run(() => store.ApplyCheck(watch, response, time, cts.Token), cts.Token);
+                    Log?.Write(Area.Monitor, Activity.Complete, number: watch.Id);
                     if (result.Alerts != 0)
                     {
                         if (alerts == 0) first = $"{watch.Name} · {result.Title}";
@@ -101,6 +103,7 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
                 catch (Exception ex)
                 {
                     store.CheckFailed(id, ex.Message, clock());
+                    Log?.Write(Area.Monitor, Activity.Retry, Failures.From(ex), id);
                     Failed?.Invoke($"{watch.Name} · {ex.Message}");
                 }
                 finally

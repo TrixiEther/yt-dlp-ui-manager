@@ -71,6 +71,8 @@ static class Program
         ProfileChecks.Run(root);
         TrackingChecks.Run(root).GetAwaiter().GetResult();
         AutomationChecks.Run(root).GetAwaiter().GetResult();
+        ReleaseChecks.Run(root).GetAwaiter().GetResult();
+        if (args.Contains("--large")) ReleaseChecks.Large(root);
         if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
 
         // Explicit integration check. Use a separate settings file and an isolated output directory.
@@ -461,10 +463,17 @@ static class Program
             if (updated && watch.Playlist != null) items.AddRange([first, second]);
             return Task.FromResult(new ScanResult(items, true));
         }
-        var ui = new MainWindow(prefs, enableTray: true, scanSource: Response)
+        var startup = new StartupShortcut(Path.Combine(directory, "Тест ярлыка"), Path.Combine(AppContext.BaseDirectory, "PrototypeChecks.exe"));
+        var ui = new MainWindow(prefs, enableTray: true, scanSource: Response, startInTray: true, shortcut: startup)
             { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
         ui.Show();
         await WaitForIdle(ui);
+        Check(!ui.IsVisible && ui.IsLoaded, "Background startup hides the window after tray initialization");
+        ui.RestoreWindow();
+        Check(ui.IsVisible && ui.ShowInTaskbar && ui.Opacity == 1, "Restore after background startup");
+        ui.ShowInTaskbar = false;
+        ui.Opacity = 0;
+        await Task.Delay(150);
         Check(ui.ToTray.IsVisible, "Tray icon initialized");
         Click(ui.FollowButton);
         await ui.ChecksIdle;
@@ -546,6 +555,33 @@ static class Program
         Click(ui.DownloadsButton);
         await Task.Delay(150);
         Snapshot(ui, root, "scheduled");
+        var journal = new DiagnosticLog(Path.Combine(directory, "logs"));
+        journal.Write(Area.Queue, Activity.Retry, Problem.Connection, 2);
+        journal.Write(Area.Queue, Activity.Complete, number: 2);
+        var diagnostics = ui.Dispatcher.InvokeAsync(() =>
+        {
+            var panel = ui.OwnedWindows.OfType<DiagnosticsWindow>().Single();
+            try
+            {
+                Snapshot(panel, root, "diagnostics");
+                Check(panel.RunAtLogin.IsChecked == false && !startup.Exists, "Autostart defaults off");
+                panel.RunAtLogin.IsChecked = true;
+                Click(panel.RunAtLogin);
+                Check(startup.Enabled, "Windows shortcut targets the EXE with --tray in isolated folder");
+                panel.RunAtLogin.IsChecked = false;
+                Click(panel.RunAtLogin);
+                Check(!startup.Exists, "Disable startup removes test shortcut");
+                panel.Warnings.IsChecked = true;
+                Click(panel.Warnings);
+                var report = Path.Combine(directory, "report.txt");
+                panel.ExportTo(report);
+                Check(panel.Rows.Items.Count == 1 && File.ReadAllText(report).Contains("Соединение прервано") &&
+                    !File.ReadAllText(report).Contains(page.Channel.Name), "Filter and export diagnostic events");
+            }
+            finally { panel.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(ui.DiagnosticsButton);
+        diagnostics.Task.GetAwaiter().GetResult();
         Click(ui.NewsButton);
         Click(ui.SubscriptionsButton);
         ui.Subscriptions.Rows.UpdateLayout();

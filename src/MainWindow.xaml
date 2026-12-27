@@ -24,7 +24,7 @@
 
         <Border Grid.RowSpan="3" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="10,0,0,0" Height="84">
+                <StackPanel x:Name="Branding" DockPanel.Dock="Top" Orientation="Horizontal" Margin="10,0,0,0" Height="84">
                     <Image x:Name="Mascot" Width="64" Height="64" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
                            AutomationProperties.Name="Маскот yt-dlp-ui-manager">
                         <Image.Source>
@@ -87,7 +87,15 @@
                             </StackPanel>
                         </DockPanel>
                     </Border>
-                    <TextBlock Text="Тема" FontSize="13" FontWeight="SemiBold" Margin="7,0,0,10" />
+                    <Button x:Name="DiagnosticsButton" Click="Diagnostics_Click" Height="36" Margin="0,0,0,12"
+                            Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Line}"
+                            AutomationProperties.Name="Настройки и журнал">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE713;" Style="{StaticResource Symbol}" Margin="0,0,8,0" />
+                            <TextBlock Text="Настройки и журнал" FontSize="13" />
+                        </StackPanel>
+                    </Button>
+                    <TextBlock x:Name="ThemeLabel" Text="Тема" FontSize="13" FontWeight="SemiBold" Margin="7,0,0,10" />
                     <Border Background="{DynamicResource Soft}" CornerRadius="10" Padding="3">
                         <Grid>
                             <Grid.ColumnDefinitions>

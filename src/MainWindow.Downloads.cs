@@ -34,7 +34,7 @@ public partial class MainWindow
         {
             if (engine != null)
             {
-                queue = new DownloadQueue(store, Path.GetDirectoryName(settingsFile)!, engine.DownloadAsync);
+                queue = new DownloadQueue(store, Path.GetDirectoryName(settingsFile)!, engine.DownloadAsync) { Log = log };
                 queue.Changed += SyncDownloads;
                 queue.Faulted += error => NotifyDownloads(error, true);
                 queue.Progress += value =>
@@ -49,12 +49,13 @@ public partial class MainWindow
             else SyncDownloads();
             _ = CheckFilesAsync();
         }
-        catch (IOException)
+        catch (IOException ex)
         {
+            log.Error(Area.Queue, ex);
             SyncDownloads();
             NotifyDownloads("Очередь недоступна. Проверьте, не открыто ли второе окно приложения.", true);
         }
-        catch (Exception ex) { NotifyDownloads(ex.Message, true); }
+        catch (Exception ex) { log.Error(Area.Queue, ex); NotifyDownloads(ex.Message, true); }
     }
 
     void NotifyDownloads(string message, bool error = false)
@@ -80,6 +81,8 @@ public partial class MainWindow
                 NotifyDownloads("Сохранено — " + Path.GetFileName(completedPath));
                 if (operation == null) ShowButton.Visibility = Visibility.Visible;
             }
+            else if (finished.NetworkDue is { } due && finished.Active)
+                NotifyDownloads($"{finished.Error} Повтор {finished.NetworkAttempts}/3 в {due.ToLocalTime():HH:mm}.", true);
             else if (finished.RetryAt != null && finished.Active)
                 NotifyDownloads($"{finished.Error} Следующая проверка в {finished.RetryAt.Value.ToLocalTime():HH:mm}.", true);
             else if (finished.Error != null) NotifyDownloads("Ошибка загрузки. " + finished.Error, true);
@@ -136,7 +139,7 @@ public partial class MainWindow
             _ => "Скачать видео"
         };
         DownloadIcon.Text = existing ? "\uE8A7" : "\uE896";
-        DownloadButton.IsEnabled = operation == null && !searchDelay.IsEnabled &&
+        DownloadButton.IsEnabled = operation == null && filtering == null && !searchDelay.IsEnabled &&
             (existing || (queue != null && Videos.SelectedItems.Cast<Video>().Any(v => v.CanDownload)));
         Destination.Text = existing ? job!.Location : video == null ? "" :
             $"→  {SelectedChannel?.Name ?? (count > 1 ? "Канал автора" : video.Author ?? "Канал автора")}  /  {currentPlaylist?.Title ?? "Без плейлиста"}";

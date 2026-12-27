@@ -14,6 +14,8 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public long? AutoWatchId { get; init; }
     public AutoSchedule? Schedule { get; init; }
     public DateTimeOffset? RetryAt { get; init; }
+    public DateTimeOffset? NetworkDue { get; init; }
+    public int NetworkAttempts { get; init; }
     public string? AutomaticInfo => Schedule == null ? null : "Авто  ·  " + Schedule.Summary
         + $"  ·  Резерв {Schedule.ReserveGiB} ГиБ" + (Active && RetryAt != null ? $"  ·  Повтор в {RetryAt.Value.ToLocalTime():HH:mm}" : "");
     public string ProfileLabel => Profile == null || Imported ? ""
@@ -25,6 +27,7 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public string Location => FilePath ?? Folder;
     public string Source => Playlist == null ? Channel : $"{Channel}  /  {Playlist}";
     public string Info => $"{(Ended ?? Created).ToLocalTime():dd.MM.yyyy HH:mm}    ·    {VideoId}"
+        + (Active && NetworkDue != null ? $"  ·  Повтор {NetworkAttempts}/3 в {NetworkDue.Value.ToLocalTime():HH:mm}" : "")
         + (Bytes is long size ? $"    ·    {size / 1048576d:0.##} МБ" : "");
     public FileState Availability { get; init; }
     public bool CanOpen => State == DownloadState.Completed && Availability == FileState.Present;
@@ -33,6 +36,7 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public string Label => State switch
     {
         DownloadState.Running => "Скачивается",
+        DownloadState.Queued when NetworkDue != null => "Ожидает сеть",
         DownloadState.Queued when RetryAt != null => "Ожидает диск",
         DownloadState.Queued when Schedule != null => "По расписанию",
         DownloadState.Queued => "В очереди",

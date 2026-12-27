@@ -12,14 +12,15 @@ internal sealed class TrayIcon : IDisposable
     readonly Forms.ToolStripItem check;
     public event Action? BalloonShown;
 
-    public TrayIcon(Action restore, Action showNews, Action checkNow, Action settings, Action quit)
+    public TrayIcon(Action restore, Action showNews, Action checkNow, Action settings, Action diagnostics, Action quit)
     {
         using var stream = Application.GetResourceStream(new Uri("/yt-dlp-ui-manager;component/App.ico", UriKind.Relative)).Stream;
         mascot = new System.Drawing.Icon(stream, 32, 32);
         menu.Items.Add("Открыть yt-dlp-ui-manager", null, (_, _) => restore());
         news = menu.Items.Add("Новые видео", null, (_, _) => showNews());
         check = menu.Items.Add("Проверить сейчас", null, (_, _) => checkNow());
-        menu.Items.Add("Подписки и настройки", null, (_, _) => settings());
+        menu.Items.Add("Подписки", null, (_, _) => settings());
+        menu.Items.Add("Настройки и журнал", null, (_, _) => diagnostics());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Выход", null, (_, _) => quit());
         icon = new Forms.NotifyIcon { Icon = mascot, Text = "yt-dlp-ui-manager", ContextMenuStrip = menu };

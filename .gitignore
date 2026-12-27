@@ -5,3 +5,7 @@
 artifacts/
 *.user
 *.suo
+catalog*.db*
+settings.json*
+events.jsonl*
+*.wixpdb

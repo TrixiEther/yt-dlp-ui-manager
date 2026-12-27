@@ -1,0 +1,77 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+    <Package Name="yt-dlp-ui-manager" Manufacturer="yt-dlp-ui-manager" Version="$(AppVersion)"
+             Language="1049" Codepage="1251" UpgradeCode="DA9833F6-4D47-47A9-84ED-388B1BF7F229"
+             Scope="perUser" InstallerVersion="500" Compressed="yes">
+        <SummaryInformation Description="yt-dlp-ui-manager" Manufacturer="yt-dlp-ui-manager" Codepage="1251" />
+        <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Уже установлена более новая версия yt-dlp-ui-manager." />
+        <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+        <Icon Id="Manager.ico" SourceFile="src\App.ico" />
+        <Property Id="ARPPRODUCTICON" Value="Manager.ico" />
+        <Property Id="ARPNOMODIFY" Value="1" />
+        <StandardDirectory Id="LocalAppDataFolder">
+            <Directory Id="ProgramsDir" Name="Programs">
+                <Directory Id="INSTALLFOLDER" Name="yt-dlp-ui-manager">
+                    <Component Id="Manager" Guid="B1141B98-70D7-482E-8A5E-FAA9E32B8CC2">
+                        <File Id="Exe" Source="$(Publish)\yt-dlp-ui-manager.exe" />
+                        <RegistryValue Root="HKCU" Key="Software\yt-dlp-ui-manager" Name="Installed"
+                                       Value="[ProductVersion]" Type="string" KeyPath="yes" />
+                        <RemoveFolder Id="RemoveAppDir" On="uninstall" />
+                        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+                        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="yt-dlp-ui-manager"
+                                  WorkingDirectory="INSTALLFOLDER" Target="[#Exe]" Icon="Manager.ico" />
+                        <RemoveFile Id="StartupLink" Directory="StartupFolder" Name="yt-dlp-ui-manager.lnk" On="uninstall" />
+                    </Component>
+                </Directory>
+            </Directory>
+        </StandardDirectory>
+        <StandardDirectory Id="ProgramMenuFolder" />
+        <StandardDirectory Id="StartupFolder" />
+        <Feature Id="Application" Title="yt-dlp-ui-manager" Level="1">
+            <ComponentRef Id="Manager" />
+        </Feature>
+
+        <UI>
+            <DialogRef Id="ErrorDlg" />
+            <DialogRef Id="FatalError" />
+            <DialogRef Id="FilesInUse" />
+            <DialogRef Id="MsiRMFilesInUse" />
+            <DialogRef Id="UserExit" />
+            <DialogRef Id="ProgressDlg" />
+            <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+            <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+            <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+            <TextStyle Id="Normal" FaceName="Segoe UI" Size="9" />
+            <TextStyle Id="Title" FaceName="Segoe UI" Size="13" Bold="yes" />
+            <Property Id="DefaultUIFont" Value="Normal" />
+            <Dialog Id="Welcome" Width="360" Height="196" Title="[ProductName]">
+                <Control Id="Heading" Type="Text" X="16" Y="14" Width="330" Height="24" Text="{\Title}[ProductName]  [ProductVersion]" />
+                <Control Id="Info" Type="Text" X="16" Y="46" Width="330" Height="52"
+                         Text="Приложение установится для текущего пользователя. Ярлык появится в меню «Пуск». Для скачивания нужен yt-dlp в PATH. Перед обновлением закройте программу через «Выход» в трее." />
+                <Control Id="Folder" Type="Text" X="16" Y="102" Width="330" Height="38" Text="[INSTALLFOLDER]" />
+                <Control Id="Line" Type="Line" X="0" Y="145" Width="360" Height="1" />
+                <Control Id="Install" Type="PushButton" X="160" Y="158" Width="94" Height="24" Default="yes" Text="Установить">
+                    <Publish Event="EndDialog" Value="Return" />
+                </Control>
+                <Control Id="Cancel" Type="PushButton" X="262" Y="158" Width="82" Height="24" Cancel="yes" Text="Отмена">
+                    <Publish Event="EndDialog" Value="Exit" />
+                </Control>
+            </Dialog>
+            <Dialog Id="Finished" Width="340" Height="125" Title="[ProductName]">
+                <Control Id="Heading" Type="Text" X="16" Y="14" Width="310" Height="25" Text="{\Title}Установка завершена" />
+                <Control Id="Info" Type="Text" X="16" Y="46" Width="310" Height="30"
+                         Text="Откройте yt-dlp-ui-manager из меню «Пуск»." />
+                <Control Id="Close" Type="PushButton" X="235" Y="86" Width="90" Height="24" Default="yes" Cancel="yes" Text="Готово">
+                    <Publish Event="EndDialog" Value="Return" />
+                </Control>
+            </Dialog>
+            <InstallUISequence>
+                <Show Dialog="Welcome" Before="ProgressDlg" Condition="NOT Installed AND NOT WIX_DOWNGRADE_DETECTED" />
+                <Show Dialog="Finished" OnExit="success" Condition="NOT REMOVE" />
+            </InstallUISequence>
+            <AdminUISequence>
+                <Show Dialog="Finished" OnExit="success" />
+            </AdminUISequence>
+        </UI>
+        <UIRef Id="WixUI_Common" />
+    </Package>
+</Wix>

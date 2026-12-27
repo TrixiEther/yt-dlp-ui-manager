@@ -11,6 +11,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
     public event Action<string>? Progress;
     public event Action<string>? Changed;
     public event Action<string>? Failed;
+    internal DiagnosticLog? Log { get; init; }
 
     public bool Contains(string channelId) => jobs.ContainsKey(channelId);
 
@@ -59,6 +60,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
                     }
                     catch (Exception ex) when (!token.IsCancellationRequested)
                     {
+                        Log?.Error(Area.Catalog, ex);
                         Failed?.Invoke($"{channel.Name} · Плейлисты. {ex.Message}");
                     }
                 }
@@ -72,6 +74,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
                     });
                     var videos = await engine.ReadVideosAsync(channel, null, progress, token);
                     await Task.Run(() => store.ReplaceVideos(channel, null, videos, token), token);
+                    Log?.Write(Area.Catalog, Activity.Complete);
                     token.ThrowIfCancellationRequested();
                     Changed?.Invoke(channel.Id);
                 }
@@ -81,6 +84,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            Log?.Error(Area.Catalog, ex);
             if (!token.IsCancellationRequested) Failed?.Invoke($"{channel.Name} · {ex.Message}");
         }
         finally

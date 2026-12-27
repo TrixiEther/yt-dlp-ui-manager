@@ -10,15 +10,16 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        bool toTray = e.Args.Contains(StartupShortcut.Argument, StringComparer.OrdinalIgnoreCase);
         var user = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
         activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YtDlpManager." + user, out bool first);
         if (!first)
         {
-            activate.Set();
+            if (!toTray) activate.Set();
             Shutdown();
             return;
         }
-        var window = new MainWindow();
+        var window = new MainWindow(Preferences.DefaultFile, enableTray: true, startInTray: toTray);
         MainWindow = window;
         SessionEnding += (_, _) => window.EndSession();
         listener = ThreadPool.RegisterWaitForSingleObject(activate,

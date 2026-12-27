@@ -16,6 +16,9 @@ public partial class MainWindow : Window
     readonly ObservableCollection<Channel> channels = [];
     readonly ObservableCollection<Video> videos = [];
     readonly Thumbnails thumbnails;
+    readonly DiagnosticLog log;
+    CancellationTokenSource? filtering;
+    int catalogTotal;
     readonly CatalogStore store = null!;
     readonly System.Windows.Threading.DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
     CatalogIndexer? indexer;
@@ -35,16 +38,33 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(Preferences.DefaultFile, enableTray: true) { }
 
-    internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null, bool enableTray = false, ScanSource? scanSource = null)
+    internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null, bool enableTray = false, ScanSource? scanSource = null,
+        bool startInTray = false, StartupShortcut? shortcut = null)
     {
         this.enableTray = enableTray;
+        this.shortcut = shortcut ?? StartupShortcut.CurrentUser();
         this.scanSource = scanSource;
         this.settingsFile = settingsFile;
         var directory = Path.GetDirectoryName(settingsFile)!;
+        log = new DiagnosticLog(Path.Combine(directory, "logs"));
+        log.Write(Area.App, Activity.Open);
         thumbnails = new Thumbnails(Path.Combine(directory, "images"));
         InitializeComponent();
+        if (startInTray && enableTray)
+        {
+            pendingTrayStart = true;
+            ShowInTaskbar = ShowActivated = false;
+            Opacity = 0;
+        }
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        SizeChanged += (_, _) =>
+        {
+            bool compact = ActualHeight < 670;
+            ThemeLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            Branding.Height = compact ? 48 : 84;
+            Mascot.Width = Mascot.Height = compact ? 40 : 64;
+        };
         Channels.ItemsSource = channels;
         Videos.ItemsSource = videos;
         theme = new WindowTheme(this, systemIsDark);
@@ -52,6 +72,7 @@ public partial class MainWindow : Window
         try { settings = Preferences.Load(settingsFile); }
         catch (Exception ex)
         {
+            log.Error(Area.Storage, ex);
             settingsWarning = ex.Message;
             // Don't replace an unreadable user configuration with empty settings.
             if (File.Exists(settingsFile))
@@ -85,6 +106,7 @@ public partial class MainWindow : Window
             if (settings.Channels is { Count: > 0 } && !File.Exists(settingsFile + ".v02.bak"))
                 File.Copy(settingsFile, settingsFile + ".v02.bak");
             store.Initialize(settings.Channels ?? []);
+            log.Write(Area.Storage, Activity.Ready);
             foreach (var channel in store.Channels()) channels.Add(channel);
             storageReady = true;
             var selected = settings.SelectedId == "*" ? null :
@@ -94,6 +116,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            log.Error(Area.Storage, ex);
             storageReady = false;
             settingsWarning = "Не удалось открыть локальный каталог. " + ex.Message;
         }
@@ -110,6 +133,7 @@ public partial class MainWindow : Window
     {
         if (started) return;
         started = true;
+        if (settingsWarning != null || !storageReady) RevealStartup();
         if (settingsWarning != null)
             MessageBox.Show(this, settingsWarning, "Локальные данные", MessageBoxButton.OK, MessageBoxImage.Warning);
         if (!storageReady)
@@ -121,13 +145,14 @@ public partial class MainWindow : Window
 
         await RunAsync("Проверка yt-dlp…", async token =>
         {
-            var client = new YtDlp();
+            var client = new YtDlp { Log = log };
             var version = await client.VersionAsync(token);
             engine = client;
+            log.Write(Area.Engine, Activity.Ready);
             EngineLabel.Text = "yt-dlp  " + version;
             EngineDot.SetResourceReference(Shape.FillProperty, "Ink");
             SetStatus("Выберите канал и видео для загрузки.");
-        }, cancellable: false);
+        }, cancellable: false, area: Area.Engine);
         if (engine == null)
         {
             EngineDot.SetResourceReference(Shape.FillProperty, "Error");
@@ -135,7 +160,7 @@ public partial class MainWindow : Window
         }
         else if (!closeAfterCancel)
         {
-            indexer = new CatalogIndexer(store, engine);
+            indexer = new CatalogIndexer(store, engine) { Log = log };
             indexer.Progress += message =>
             {
                 IndexPanel.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -143,11 +168,9 @@ public partial class MainWindow : Window
             };
             indexer.Changed += IndexChanged;
             indexer.Failed += message => { if (!closed && operation == null) SetStatus(message, true); };
-            foreach (var channel in channels.ToArray())
-            {
-                var state = store.State(channel.Id);
-                if (!state.Complete || !state.HasPlaylists) _ = indexer.EnqueueAsync(channel);
-            }
+            var incomplete = store.IncompleteChannels();
+            foreach (var channel in channels.Where(c => incomplete.Contains(c.Id)).ToArray())
+                _ = indexer.EnqueueAsync(channel);
             if (channels.Count == 0) ChannelInput.Focus();
             else SetStatus("Локальный каталог открыт.");
         }
@@ -155,6 +178,11 @@ public partial class MainWindow : Window
         {
             StartDownloads();
             StartTracking();
+            if (pendingTrayStart)
+            {
+                if (tray != null && engine != null) Hide();
+                RevealStartup();
+            }
         }
     }
 
@@ -203,6 +231,8 @@ public partial class MainWindow : Window
         tray = null;
         queue?.Dispose();
         closed = true;
+        filtering?.Cancel();
+        log.Write(Area.App, Activity.Close);
         searchDelay.Stop();
         indexer?.CancelAll();
         Save();
@@ -212,7 +242,7 @@ public partial class MainWindow : Window
     {
         if (!storageReady) return;
         try { new Preferences(null, SelectedChannel?.Id ?? "*", Folder.Text.Trim(), theme.Choice, KeepInTray.IsChecked == true).Save(settingsFile); }
-        catch (Exception ex) { SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
+        catch (Exception ex) { log.Error(Area.Storage, ex); SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
     }
 
     void SelectChannel(Channel? channel, bool feed = false)
@@ -269,10 +299,12 @@ public partial class MainWindow : Window
         if (selected == null || (selected == old && currentPlaylist == null)) RenderCatalog(preserve: true);
     }
 
-    void RenderCatalog(bool preserve = false, bool more = false)
+    async void RenderCatalog(bool preserve = false, bool more = false)
     {
         if (!storageReady || rendering) return;
-        rendering = true;
+        filtering?.Cancel();
+        filtering = null;
+        using var request = new CancellationTokenSource();
         try
         {
             var query = SearchBox.Text.Trim();
@@ -285,6 +317,7 @@ public partial class MainWindow : Window
             var oldCount = videos.Count;
             if (listingPlaylists && channel != null)
             {
+                rendering = true;
                 videos.Clear();
                 var lists = store.Playlists(channel.Id).Where(p =>
                     p.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -296,14 +329,30 @@ public partial class MainWindow : Window
             }
             else
             {
-                var results = store.Search(channel?.Id, currentPlaylist?.Id, query, limit, showingNews,
-                    UnreadOnly.IsChecked == true, HideSaved.IsChecked == true);
+                string? playlist = currentPlaylist?.Id;
+                bool feed = showingNews, unread = UnreadOnly.IsChecked == true, hide = HideSaved.IsChecked == true;
+                int offset = more ? oldCount : 0, page = limit - offset;
+                int? cached = more ? catalogTotal : null;
+                VideoResults Read() => store.Search(channel?.Id, playlist, query, page, feed, unread, hide,
+                    offset, cached, request.Token);
+                VideoResults results;
+                if (query.Length > 0)
+                {
+                    filtering = request;
+                    DownloadButton.IsEnabled = MoreButton.IsEnabled = false;
+                    results = await Task.Run(Read, request.Token);
+                    if (request.IsCancellationRequested || closed) return;
+                    filtering = null;
+                }
+                else results = Read();
+                rendering = true;
+                catalogTotal = results.Total;
                 total = results.Total;
                 // Avoid resetting the scroll position while the rest of the catalog is being indexed.
-                if (!videos.SequenceEqual(results.Rows))
+                if (more || !videos.SequenceEqual(results.Rows))
                 {
-                    if (!more || !videos.SequenceEqual(results.Rows.Take(videos.Count))) videos.Clear();
-                    foreach (var video in results.Rows.Skip(videos.Count)) videos.Add(video);
+                    if (!more) videos.Clear();
+                    foreach (var video in results.Rows) videos.Add(video);
                 }
                 var first = more && oldCount < videos.Count ? videos[oldCount] : videos.FirstOrDefault(v => v.CanDownload);
                 var keep = videos.Where(v => previousIds.Contains(v.Id)).ToList();
@@ -321,15 +370,25 @@ public partial class MainWindow : Window
                 : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
             UpdateControls();
         }
-        catch (Exception ex) { SetStatus("Не удалось прочитать каталог. " + ex.Message, true); }
-        finally { rendering = false; }
+        catch (Exception) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            log.Error(Area.Catalog, ex);
+            SetStatus("Не удалось прочитать каталог. " + ex.Message, true);
+        }
+        finally
+        {
+            if (filtering == request) filtering = null;
+            rendering = false;
+        }
     }
 
     void Search_Changed(object sender, TextChangedEventArgs e)
     {
         if (!storageReady) return;
+        filtering?.Cancel();
         limit = YouTube.PageSize;
-        DownloadButton.IsEnabled = false;
+        DownloadButton.IsEnabled = MoreButton.IsEnabled = false;
         searchDelay.Stop();
         searchDelay.Start();
     }
@@ -366,7 +425,8 @@ public partial class MainWindow : Window
     {
         bool ready = operation == null;
         ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = Videos.IsEnabled = ready;
-        ProfileBar.IsEnabled = MoreButton.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
+        ProfileBar.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
+        MoreButton.IsEnabled = ready && filtering == null && !searchDelay.IsEnabled;
         AllVideosButton.IsEnabled = ready && channels.Count > 0;
         ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
         RefreshButton.IsEnabled = ready && engine != null;
@@ -384,7 +444,7 @@ public partial class MainWindow : Window
         ShowButton.Visibility = Visibility.Collapsed;
     }
 
-    async Task RunAsync(string initial, Func<CancellationToken, Task> work, bool cancellable = true)
+    async Task RunAsync(string initial, Func<CancellationToken, Task> work, bool cancellable = true, Area area = Area.Catalog)
     {
         if (operation != null) return;
         using var current = new CancellationTokenSource();
@@ -394,9 +454,9 @@ public partial class MainWindow : Window
         if (!cancellable) CancelButton.Visibility = Visibility.Collapsed;
         SetStatus(initial);
         Bar.IsIndeterminate = true;
-        try { await work(current.Token); }
-        catch (OperationCanceledException) { SetStatus("Операция отменена."); }
-        catch (Exception ex) { SetStatus(ex.Message, true); }
+        try { await work(current.Token); if (area != Area.Engine) log.Write(area, Activity.Complete); }
+        catch (OperationCanceledException) { log.Write(area, Activity.Cancel); SetStatus("Операция отменена."); }
+        catch (Exception ex) { log.Error(area, ex); SetStatus(ex.Message, true); }
         finally
         {
             operation = null;

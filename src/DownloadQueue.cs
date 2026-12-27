@@ -11,6 +11,7 @@ internal sealed class DownloadQueue : IDisposable
     readonly DownloadFile download;
     readonly Func<DateTimeOffset> localTime;
     readonly Func<string, long?> freeSpace;
+    internal DiagnosticLog? Log { get; init; }
     readonly FileStream lease;
     CancellationTokenSource? active;
     bool stopping, cancelled;
@@ -39,6 +40,7 @@ internal sealed class DownloadQueue : IDisposable
         var interrupted = store.Jobs().SingleOrDefault(j => j.State == DownloadState.Running);
         if (interrupted != null)
         {
+            Log?.Write(Area.Queue, Activity.Recover, number: interrupted.Id);
             store.Paused = true;
             store.Finish(interrupted, DownloadState.Queued);
         }
@@ -68,6 +70,7 @@ internal sealed class DownloadQueue : IDisposable
         else
         {
             store.Finish(job, DownloadState.Cancelled);
+            Log?.Write(Area.Queue, Activity.Cancel, number: job.Id);
             Changed?.Invoke();
         }
     }
@@ -101,6 +104,7 @@ internal sealed class DownloadQueue : IDisposable
             while (!stopping && store.TakeNext(localTime()) is { } job)
             {
                 Current = job;
+                Log?.Write(Area.Queue, Activity.Start, number: job.Id);
                 using var cts = new CancellationTokenSource();
                 active = cts;
                 cancelled = false;
@@ -119,6 +123,7 @@ internal sealed class DownloadQueue : IDisposable
                             ? throw new WindowClosedException() : download(job, progress, token),
                         freeSpace, TimeSpan.FromSeconds(2), cts.Token), cts.Token);
                     store.Finish(job, DownloadState.Completed, file, imported: existing != null);
+                    Log?.Write(Area.Queue, Activity.Complete, number: job.Id);
                 }
                 catch (WindowClosedException)
                 {
@@ -126,15 +131,28 @@ internal sealed class DownloadQueue : IDisposable
                 }
                 catch (DiskWaitException ex)
                 {
+                    Log?.Write(Area.Queue, Activity.Retry, Problem.Disk, job.Id);
                     store.Finish(job, cancelled ? DownloadState.Cancelled : DownloadState.Queued,
                         error: cancelled ? null : ex.Message, retry: localTime().AddMinutes(5));
                 }
                 catch (OperationCanceledException) when (cts.IsCancellationRequested)
                 {
+                    Log?.Write(Area.Queue, Activity.Cancel, number: job.Id);
                     store.Finish(job, cancelled ? DownloadState.Cancelled : DownloadState.Queued);
+                }
+                catch (Exception ex) when (job.NetworkAttempts < 3 && !cts.IsCancellationRequested &&
+                    (Failures.Temporary(Failures.From(ex)) || Failures.From(ex) == Problem.RateLimit))
+                {
+                    var issue = Failures.From(ex);
+                    int minutes = issue == Problem.RateLimit ? 30 << job.NetworkAttempts :
+                        job.NetworkAttempts switch { 0 => 1, 1 => 5, _ => 15 };
+                    store.Finish(job, DownloadState.Queued, error: Failures.Describe(issue),
+                        networkDue: localTime().AddMinutes(minutes));
+                    Log?.Write(Area.Queue, Activity.Retry, issue, job.Id);
                 }
                 catch (Exception ex)
                 {
+                    Log?.Error(Area.Queue, ex, job.Id);
                     store.Finish(job, DownloadState.Failed, error: ex.Message);
                 }
                 finally
@@ -145,7 +163,7 @@ internal sealed class DownloadQueue : IDisposable
                 }
             }
         }
-        catch (Exception ex) { Faulted?.Invoke(ex.Message); }
+        catch (Exception ex) { Log?.Error(Area.Queue, ex); Faulted?.Invoke(ex.Message); }
     }
 
     public void Dispose() => lease.Dispose();

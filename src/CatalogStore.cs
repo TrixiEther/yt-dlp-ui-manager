@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 5) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 6) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -92,6 +92,15 @@ internal sealed partial class CatalogStore
         if (current < 3) CreateProfiles(tx);
         if (current < 4) CreateTracking(tx);
         if (current < 5) CreateAutomation(tx);
+        if (current < 6) Execute(tx, """
+            CREATE TABLE NetworkRetry(
+                DownloadId INTEGER PRIMARY KEY REFERENCES Downloads(Id) ON DELETE CASCADE,
+                Attempts INTEGER NOT NULL, Due INTEGER
+            );
+            CREATE INDEX QueuedDownloads ON Downloads(Id) WHERE State='Queued';
+            CREATE INDEX FeedUnread ON News(Unread,Added);
+            PRAGMA user_version=6;
+            """);
         tx.Commit();
     }
 
@@ -112,6 +121,16 @@ internal sealed partial class CatalogStore
         using var r = command.ExecuteReader();
         if (!r.Read()) throw new InvalidDataException("Канал отсутствует в каталоге.");
         return new(r.GetBoolean(0), !r.IsDBNull(1), r.IsDBNull(2) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(2)));
+    }
+
+    public HashSet<string> IncompleteChannels()
+    {
+        using var db = Open();
+        using var cmd = Command(db, "SELECT Id FROM Channels WHERE Complete=0 OR PlaylistsUpdated IS NULL");
+        using var r = cmd.ExecuteReader();
+        var result = new HashSet<string>();
+        while (r.Read()) result.Add(r.GetString(0));
+        return result;
     }
 
     static void UpsertChannel(SqliteTransaction db, Channel channel) =>
@@ -168,12 +187,12 @@ internal sealed partial class CatalogStore
                 """, ("$channel", channelId), ("$id", p.Id), ("$title", p.Title), ("$image", p.Thumbnail), ("$position", i));
         }
         // A missing entry in the public directory must not erase a monitored playlist.
-        Execute(tx, """
+        using var removed = Command(tx, """
             DELETE FROM Playlists WHERE ChannelId=$id AND Position=-1 AND NOT EXISTS
             (SELECT 1 FROM Watches w WHERE w.ChannelId=$id AND w.PlaylistId=Playlists.Id)
             """, ("$id", channelId));
+        if (removed.ExecuteNonQuery() > 0) RemoveOrphans(tx);
         Execute(tx, "UPDATE Channels SET PlaylistsUpdated=unixepoch() WHERE Id=$id", ("$id", channelId));
-        RemoveOrphans(tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
     }
@@ -199,13 +218,22 @@ internal sealed partial class CatalogStore
         IReadOnlyList<Video> videos, bool complete, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        // Keep older rows searchable until we have a successful complete scan.
+        // A partial page only writes new positions before the current head of the list.
+        long position = 0;
         if (complete)
-            Execute(db, "DELETE FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS $playlist",
+            Execute(db, """
+                CREATE TEMP TABLE IF NOT EXISTS OldLinks(VideoId TEXT PRIMARY KEY) WITHOUT ROWID;
+                DELETE FROM OldLinks;
+                INSERT INTO OldLinks SELECT VideoId FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS $playlist;
+                DELETE FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS $playlist
+                """,
                 ("$channel", channel.Id), ("$playlist", playlist?.Id));
         else
-            Execute(db, "UPDATE VideoLinks SET Position=Position+$n WHERE ChannelId=$channel AND PlaylistId IS NULL",
-                ("$channel", channel.Id), ("$n", videos.Count));
+        {
+            using var head = Command(db, "SELECT MIN(Position) FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS NULL",
+                ("$channel", channel.Id));
+            position = (head.ExecuteScalar() as long? ?? 0) - videos.Count;
+        }
 
         using var upsert = Command(db, """
             INSERT INTO Videos(Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,SearchText)
@@ -222,7 +250,6 @@ internal sealed partial class CatalogStore
         using var link = Command(db, """
             INSERT OR REPLACE INTO VideoLinks(ChannelId,PlaylistId,VideoId,Position) VALUES($channel,$playlist,$id,$pos)
             """, ("$channel", channel.Id), ("$playlist", playlist?.Id), ("$id", ""), ("$pos", 0));
-        int position = 0;
         foreach (var v in videos.DistinctBy(v => v.Id))
         {
             token.ThrowIfCancellationRequested();
@@ -247,56 +274,81 @@ internal sealed partial class CatalogStore
         else
             Execute(db, "UPDATE Playlists SET Updated=unixepoch() WHERE ChannelId=$channel AND Id=$playlist",
                 ("$channel", channel.Id), ("$playlist", playlist.Id));
-        if (complete) RemoveOrphans(db);
+        if (complete)
+            Execute(db, """
+                DELETE FROM Videos WHERE Id IN (SELECT VideoId FROM OldLinks)
+                AND NOT EXISTS(SELECT 1 FROM VideoLinks WHERE VideoId=Videos.Id)
+                AND NOT EXISTS(SELECT 1 FROM News WHERE VideoId=Videos.Id);
+                DELETE FROM OldLinks
+                """);
         token.ThrowIfCancellationRequested();
     }
 
     static string Normalize(string text) => text.Normalize(NormalizationForm.FormKC).ToUpperInvariant().Replace('Ё', 'Е');
 
     public VideoResults Search(string? channelId, string? playlistId, string query, int limit,
-        bool feed = false, bool unreadOnly = false, bool hideSaved = false)
+        bool feed = false, bool unreadOnly = false, bool hideSaved = false, int offset = 0,
+        int? knownTotal = null, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var db = Open();
-        using var command = Command(db, "", ("$limit", limit));
-        var sql = new StringBuilder("SELECT v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,COUNT(*) OVER()");
+        using var tx = db.BeginTransaction(deferred: true);
+        using var cancel = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle!));
+        using var command = Command(tx, "");
+        string columns = "v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author";
+        var from = new StringBuilder();
+        string count;
         if (feed)
         {
-            sql.Append("""
-                ,n.Added,n.Unread,(SELECT group_concat(s.Label,'  ·  ') FROM NewsSources s WHERE s.VideoId=v.Id)
-                FROM Videos v JOIN News n ON n.VideoId=v.Id WHERE 1
-                """);
-            if (unreadOnly) sql.Append(" AND n.Unread=1");
-            if (hideSaved) sql.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
+            columns += ",n.Added,n.Unread,(SELECT group_concat(s.Label,'  ·  ') FROM NewsSources s WHERE s.VideoId=v.Id)";
+            from.Append(" FROM News n JOIN Videos v ON n.VideoId=v.Id WHERE 1");
+            if (unreadOnly) from.Append(" AND n.Unread=1");
+            if (hideSaved) from.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
+            count = "SELECT COUNT(*) FROM News" + (unreadOnly ? " WHERE Unread=1" : "");
         }
         else if (channelId != null)
         {
-            sql.Append(" FROM Videos v JOIN VideoLinks l ON l.VideoId=v.Id WHERE l.ChannelId=$channel AND l.PlaylistId IS $playlist");
+            from.Append(" FROM VideoLinks l JOIN Videos v ON l.VideoId=v.Id WHERE l.ChannelId=$channel AND l.PlaylistId IS $playlist");
             command.Parameters.AddWithValue("$channel", channelId);
             command.Parameters.AddWithValue("$playlist", (object?)playlistId ?? DBNull.Value);
+            count = "SELECT COUNT(*) FROM VideoLinks WHERE ChannelId=$channel AND PlaylistId IS $playlist";
         }
-        else sql.Append(" FROM Videos v WHERE EXISTS(SELECT 1 FROM VideoLinks l WHERE l.VideoId=v.Id)");
+        else
+        {
+            from.Append(" FROM Videos v WHERE EXISTS(SELECT 1 FROM VideoLinks l WHERE l.VideoId=v.Id)");
+            // Only feed entries survive the removal of their last catalog link.
+            count = """
+                SELECT (SELECT COUNT(*) FROM Videos) - COUNT(*) FROM News n
+                WHERE NOT EXISTS(SELECT 1 FROM VideoLinks l WHERE l.VideoId=n.VideoId)
+                """;
+        }
+
         int i = 0;
         foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
         {
             var parameter = "$word" + i++;
-            sql.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
+            from.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
             command.Parameters.AddWithValue(parameter, word);
         }
-        sql.Append(feed ? " ORDER BY n.Added DESC,n.rowid DESC LIMIT $limit"
-            : channelId == null ? " ORDER BY v.rowid LIMIT $limit" : " ORDER BY l.Position LIMIT $limit");
-        command.CommandText = sql.ToString();
+        // Count and return the page from one consistent snapshot, without sorting the entire catalog.
+        command.CommandText = i > 0 || feed && hideSaved ? "SELECT COUNT(*)" + from : count;
+        int total = knownTotal ?? Convert.ToInt32(command.ExecuteScalar());
+        token.ThrowIfCancellationRequested();
+        var order = feed ? "n.Added DESC,n.rowid DESC" : channelId == null ? "v.rowid" : "l.Position";
+        command.CommandText = $"SELECT {columns}{from} ORDER BY {order} LIMIT $limit OFFSET $offset";
+        command.Parameters.AddWithValue("$limit", limit);
+        command.Parameters.AddWithValue("$offset", offset);
         using var r = command.ExecuteReader();
         var videos = new List<Video>();
-        int total = 0;
         while (r.Read())
         {
-            total = r.GetInt32(7);
+            token.ThrowIfCancellationRequested();
             videos.Add(new Video(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string,
                 r[4] as long?, r[5] as string, r[6] as string)
             {
-                NewsSource = feed ? r[10] as string : null,
-                Unread = feed && r.GetBoolean(9),
-                Discovered = feed ? DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(8)) : null
+                NewsSource = feed ? r[9] as string : null,
+                Unread = feed && r.GetBoolean(8),
+                Discovered = feed ? DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(7)) : null
             });
         }
         return new VideoResults(videos, total);

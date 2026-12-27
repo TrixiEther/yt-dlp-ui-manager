@@ -16,26 +16,40 @@ public sealed class YtDlp
     const string FilePrefix = "DL_FILE:";
     const string Processing = "DL_PROCESSING";
     readonly string executable;
+    internal DiagnosticLog? Log { get; init; }
+
+    internal static string? Locate(string name) =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(dir => Environment.ExpandEnvironmentVariables(dir.Trim().Trim('"')))
+            .Where(Path.IsPathFullyQualified)
+            .Select(dir => Path.Combine(dir, name))
+            .FirstOrDefault(File.Exists);
 
     public YtDlp()
     {
-        // Resolve installed executables from PATH, not from the download directory.
-        executable = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Select(dir => Environment.ExpandEnvironmentVariables(dir.Trim().Trim('"')))
-            .Where(Path.IsPathFullyQualified)
-            .Select(dir => Path.Combine(dir, "yt-dlp.exe"))
-            .FirstOrDefault(File.Exists)
+        executable = Locate("yt-dlp.exe")
             ?? throw new FileNotFoundException("yt-dlp.exe не найден в PATH. Установите yt-dlp и перезапустите приложение.");
     }
 
-    public async Task<string> VersionAsync(CancellationToken token) =>
-        (await RunAsync(["--version"], null, token)).Trim();
+    public async Task<string> VersionAsync(CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try { return (await RunAsync(["--version"], null, timeout.Token)).Trim(); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException("yt-dlp не ответил за 15 секунд. Проверьте установку утилиты.");
+        }
+    }
+
+    Task<string> MetadataAsync(string[] args, CancellationToken token) =>
+        Failures.ReadWithRetry(() => RunAsync(args, null, token), token, Log);
 
     public async Task<Page> ReadPageAsync(string channelUrl, CancellationToken token)
     {
         var url = YouTube.ChannelUrl(channelUrl);
-        string json = await RunAsync(["--flat-playlist", "-J", "--playlist-items",
-            $"1:{YouTube.PageSize + 1}", "--", url], null, token).ConfigureAwait(false);
+        string json = await MetadataAsync(["--flat-playlist", "-J", "--playlist-items",
+            $"1:{YouTube.PageSize + 1}", "--", url], token).ConfigureAwait(false);
         return YouTube.ParsePage(json);
     }
 
@@ -44,7 +58,7 @@ public sealed class YtDlp
         var url = $"https://www.youtube.com/channel/{channel.Id}/playlists";
         try
         {
-            var json = await RunAsync(["--flat-playlist", "-J", "--", url], null, token).ConfigureAwait(false);
+            var json = await MetadataAsync(["--flat-playlist", "-J", "--", url], token).ConfigureAwait(false);
             return YouTube.ParsePlaylists(json, channel.Id);
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("does not have a playlists tab", StringComparison.OrdinalIgnoreCase))
@@ -53,7 +67,12 @@ public sealed class YtDlp
         }
     }
 
-    public async Task<List<Video>> ReadVideosAsync(Channel channel, Playlist? playlist, IProgress<int> progress,
+    public Task<List<Video>> ReadVideosAsync(Channel channel, Playlist? playlist, IProgress<int> progress,
+        CancellationToken token) =>
+        Failures.ReadWithRetry(() => ReadOnceAsync(channel, playlist, progress, token), token, Log);
+
+    // Every retry starts with an empty list. A partial response must never be merged into a later attempt.
+    async Task<List<Video>> ReadOnceAsync(Channel channel, Playlist? playlist, IProgress<int> progress,
         CancellationToken token)
     {
         var videos = new List<Video>();
@@ -187,21 +206,20 @@ public sealed class YtDlp
             var errors = (await stderr).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var reason = errors.LastOrDefault(s => s.StartsWith("ERROR:", StringComparison.Ordinal))
                          ?? errors.LastOrDefault() ?? $"Ошибка yt-dlp (код {process.ExitCode}).";
-            if (reason.Contains("Failed to resolve", StringComparison.OrdinalIgnoreCase))
-                reason = "Не удалось подключиться к YouTube. Проверьте соединение и повторите попытку.";
+            var problem = Failures.Classify(reason);
+            if (problem != Problem.Other) throw new EngineException(problem);
             if (reason.Contains("does not have a videos tab", StringComparison.OrdinalIgnoreCase))
                 reason = "На канале нет вкладки «Видео». В этой версии доступны обычные публикации.";
-            if (reason.Contains("Requested format is not available", StringComparison.OrdinalIgnoreCase))
-                reason = "Для ролика нет подходящего потока. Выберите «Авто» или измените ограничение качества и добавьте ролик заново.";
             throw new InvalidOperationException(reason);
         }
         // Some incomplete playlist responses only produce warnings with a successful exit code.
         if (args.Contains("--flat-playlist"))
         {
             string warnings = await stderr;
+            // yt-dlp can recover after a timeout. Do not retry a successful complete response.
             if (warnings.Contains("Incomplete data received", StringComparison.OrdinalIgnoreCase) ||
                 warnings.Contains("Giving up after", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("YouTube вернул неполный список. Предыдущий каталог сохранён.");
+                throw new EngineException(Failures.Classify(warnings));
         }
         return await stdout;
     }

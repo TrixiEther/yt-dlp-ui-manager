@@ -27,8 +27,9 @@ internal sealed partial class CatalogStore
 
     const string JobsSql = """
         SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported,
-            ProfileJson,a.WatchId,a.ScheduleJson,a.RetryAt
+            ProfileJson,a.WatchId,a.ScheduleJson,a.RetryAt,n.Attempts,n.Due
         FROM Downloads LEFT JOIN AutoJobs a ON a.JobId=Downloads.Id
+        LEFT JOIN NetworkRetry n ON n.DownloadId=Downloads.Id
         """;
 
     static DownloadJob ReadJob(SqliteDataReader r) => new(r.GetInt64(0), r.GetString(1), r.GetString(2),
@@ -40,7 +41,9 @@ internal sealed partial class CatalogStore
     {
         AutoWatchId = r[16] as long?,
         Schedule = r.IsDBNull(17) ? null : JsonSerializer.Deserialize<AutoSchedule>(r.GetString(17)),
-        RetryAt = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(18))
+        RetryAt = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(18)),
+        NetworkAttempts = r.IsDBNull(19) ? 0 : r.GetInt32(19),
+        NetworkDue = r.IsDBNull(20) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(20))
     };
 
     static DownloadJob? One(SqliteTransaction tx, string condition, params (string, object?)[] args)
@@ -172,6 +175,7 @@ internal sealed partial class CatalogStore
             State='Queued' AND (SELECT Paused FROM QueueSettings)=0
             AND NOT EXISTS(SELECT 1 FROM Downloads WHERE State='Running')
             AND (a.RetryAt IS NULL OR a.RetryAt <= $now)
+            AND (n.Due IS NULL OR n.Due <= $now)
             ORDER BY a.JobId IS NOT NULL,Id
             """, ("$now", now.ToUnixTimeSeconds()));
         DownloadJob? next = null;
@@ -186,14 +190,15 @@ internal sealed partial class CatalogStore
         if (next == null) return null;
         Execute(tx, """
             UPDATE Downloads SET State='Running',Started=unixepoch(),Error=NULL WHERE Id=$id;
-            UPDATE AutoJobs SET RetryAt=NULL WHERE JobId=$id
+            UPDATE AutoJobs SET RetryAt=NULL WHERE JobId=$id;
+            UPDATE NetworkRetry SET Due=NULL WHERE DownloadId=$id
             """, ("$id", next.Id));
         tx.Commit();
-        return next with { State = DownloadState.Running, RetryAt = null, Error = null };
+        return next with { State = DownloadState.Running, RetryAt = null, NetworkDue = null, Error = null };
     }
 
     public void Finish(DownloadJob job, DownloadState state, string? file = null, string? error = null, bool imported = false,
-        DateTimeOffset? retry = null)
+        DateTimeOffset? retry = null, DateTimeOffset? networkDue = null)
     {
         if (state == DownloadState.Completed)
         {
@@ -218,6 +223,11 @@ internal sealed partial class CatalogStore
                     WHERE JobId=$id
                     """, ("$w", watch), ("$time", retry?.ToUnixTimeSeconds()), ("$id", job.Id));
         }
+        if (state == DownloadState.Queued && networkDue.HasValue)
+            Execute(tx, "INSERT OR REPLACE INTO NetworkRetry VALUES($id,$attempts,$due)",
+                ("$id", job.Id), ("$attempts", job.NetworkAttempts + 1), ("$due", networkDue.Value.ToUnixTimeSeconds()));
+        else if (state != DownloadState.Queued)
+            Execute(tx, "DELETE FROM NetworkRetry WHERE DownloadId=$id", ("$id", job.Id));
         using var cmd = Command(tx, """
             UPDATE Downloads SET State=$state, Ended=CASE WHEN $state='Queued' THEN NULL ELSE unixepoch() END,
                 FilePath=$file, Bytes=$size, Error=$error, Imported=$imported

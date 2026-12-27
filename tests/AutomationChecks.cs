@@ -42,6 +42,9 @@ static class AutomationChecks
             sql.Open();
             using var cmd = sql.CreateCommand();
             cmd.CommandText = """
+                DROP TABLE NetworkRetry;
+                DROP INDEX QueuedDownloads;
+                DROP INDEX FeedUnread;
                 DROP TRIGGER StopAuto;
                 DROP TABLE AutoPending;
                 DROP TABLE AutoJobs;
