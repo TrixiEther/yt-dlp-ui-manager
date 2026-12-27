@@ -9,6 +9,8 @@ internal sealed class DownloadQueue : IDisposable
 {
     readonly CatalogStore store;
     readonly DownloadFile download;
+    readonly Func<DateTimeOffset> localTime;
+    readonly Func<string, long?> freeSpace;
     readonly FileStream lease;
     CancellationTokenSource? active;
     bool stopping, cancelled;
@@ -20,10 +22,13 @@ internal sealed class DownloadQueue : IDisposable
     public event Action<Transfer>? Progress;
     public event Action<string>? Faulted;
 
-    public DownloadQueue(CatalogStore store, string directory, DownloadFile download)
+    public DownloadQueue(CatalogStore store, string directory, DownloadFile download,
+        Func<DateTimeOffset>? localTime = null, Func<string, long?>? freeSpace = null)
     {
         this.store = store;
         this.download = download;
+        this.localTime = localTime ?? (() => DateTimeOffset.Now);
+        this.freeSpace = freeSpace ?? DiskSpace.Available;
         // Only the owner may recover a Running job. A second window cannot reset a live download.
         lease = new FileStream(Path.Combine(directory, "queue.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
@@ -93,7 +98,7 @@ internal sealed class DownloadQueue : IDisposable
                     Changed?.Invoke();
                 }
             }
-            while (!stopping && store.TakeNext() is { } job)
+            while (!stopping && store.TakeNext(localTime()) is { } job)
             {
                 Current = job;
                 using var cts = new CancellationTokenSource();
@@ -109,8 +114,20 @@ internal sealed class DownloadQueue : IDisposable
                 {
                     var existing = await Task.Run(() => DownloadPaths.FindExisting(job), cts.Token);
                     cts.Token.ThrowIfCancellationRequested();
-                    var file = existing ?? await Task.Run(() => download(job, progress, cts.Token), cts.Token);
+                    var file = existing ?? await Task.Run(() => DiskSpace.GuardAsync(job,
+                        token => job.Schedule?.Allows(localTime()) == false
+                            ? throw new WindowClosedException() : download(job, progress, token),
+                        freeSpace, TimeSpan.FromSeconds(2), cts.Token), cts.Token);
                     store.Finish(job, DownloadState.Completed, file, imported: existing != null);
+                }
+                catch (WindowClosedException)
+                {
+                    store.Finish(job, DownloadState.Queued);
+                }
+                catch (DiskWaitException ex)
+                {
+                    store.Finish(job, cancelled ? DownloadState.Cancelled : DownloadState.Queued,
+                        error: cancelled ? null : ex.Message, retry: localTime().AddMinutes(5));
                 }
                 catch (OperationCanceledException) when (cts.IsCancellationRequested)
                 {
@@ -132,4 +149,6 @@ internal sealed class DownloadQueue : IDisposable
     }
 
     public void Dispose() => lease.Dispose();
+
+    sealed class WindowClosedException : Exception;
 }

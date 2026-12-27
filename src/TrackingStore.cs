@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.IO;
+using System.Text.Json;
 
 namespace YtDlpManager;
 
@@ -11,6 +12,11 @@ internal sealed record Watch(long Id, Channel Channel, Playlist? Playlist, int M
     public int IntervalIndex => Array.IndexOf(Intervals, Minutes);
     public string Name => Playlist?.Title ?? Channel.Name;
     public bool Checking { get; init; }
+    public DownloadRule? Rule { get; init; }
+    public int Waiting { get; init; }
+    public bool Automatic => Rule?.Enabled == true;
+    public string AutomationText => Automatic ? Rule!.Schedule.Summary + $"  ·  Резерв {Rule.Schedule.ReserveGiB} ГиБ"
+        + (Waiting > 0 ? $"  ·  Ждут очереди — {Waiting}" : "") : "Автозагрузка выключена";
     public string Kind => Playlist == null ? "Канал" : "Плейлист  ·  " + Channel.Name;
     public string Timing => Checking ? "Идёт проверка…" : (LastSuccess is { } time ? $"Проверено {time.ToLocalTime():dd.MM HH:mm}" : "Первая проверка ещё не завершена")
         + $"    ·    Следующая {NextCheck.ToLocalTime():dd.MM HH:mm}";
@@ -50,7 +56,8 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var cmd = Command(db, """
             SELECT w.Id,c.Id,c.Name,c.Avatar,p.Id,p.Title,p.Thumbnail,
-                w.Minutes,w.Notify,w.LastSuccess,w.LastFull,w.NextCheck,w.Failures,w.Error
+                w.Minutes,w.Notify,w.LastSuccess,w.LastFull,w.NextCheck,w.Failures,w.Error,w.RuleJson,
+                (SELECT COUNT(*) FROM AutoPending WHERE WatchId=w.Id)
             FROM Watches w JOIN Channels c ON c.Id=w.ChannelId
             LEFT JOIN Playlists p ON p.ChannelId=c.Id AND p.Id=w.PlaylistId
             WHERE w.PlaylistId='' OR p.Id IS NOT NULL ORDER BY w.Id
@@ -63,7 +70,11 @@ internal sealed partial class CatalogStore
                 r.IsDBNull(4) ? null : new(r.GetString(4), r.GetString(5), r[6] as string),
                 r.GetInt32(7), r.GetBoolean(8), r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)),
                 r.IsDBNull(10) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(10)),
-                DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(11)), r.GetInt32(12), r[13] as string));
+                DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(11)), r.GetInt32(12), r[13] as string)
+            {
+                Rule = r.IsDBNull(14) ? null : JsonSerializer.Deserialize<DownloadRule>(r.GetString(14)),
+                Waiting = r.GetInt32(15)
+            });
         }
         return result;
     }
@@ -127,13 +138,15 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var tx = db.BeginTransaction();
         // Re-read options inside the same transaction. An old request cannot update a new subscription.
-        using var settings = Command(tx, "SELECT LastSuccess,Notify FROM Watches WHERE Id=$id", ("$id", watch.Id));
+        using var settings = Command(tx, "SELECT LastSuccess,Notify,RuleJson FROM Watches WHERE Id=$id", ("$id", watch.Id));
         bool baseline, notify;
+        DownloadRule? rule;
         using (var row = settings.ExecuteReader())
         {
             if (!row.Read()) throw new OperationCanceledException("Подписка отключена.");
             baseline = row.IsDBNull(0);
             notify = row.GetBoolean(1);
+            rule = row.IsDBNull(2) ? null : JsonSerializer.Deserialize<DownloadRule>(row.GetString(2));
         }
         var channel = scan.Channel ?? watch.Channel;
         if (channel.Id != watch.Channel.Id || !scan.Complete && (baseline || watch.Playlist != null))
@@ -177,6 +190,7 @@ internal sealed partial class CatalogStore
             }
             Execute(tx, "INSERT OR IGNORE INTO NewsSources VALUES($v,$c,$p,$label)",
                 ("$v", video.Id), ("$c", channel.Id), ("$p", watch.Playlist?.Id ?? ""), ("$label", label));
+            if (rule is { Enabled: true } && rule.Matches(video)) RememberCandidate(tx, watch, video.Id);
         }
         Execute(tx, """
             UPDATE Watches SET LastSuccess=$now,LastFull=CASE WHEN $full THEN $now ELSE LastFull END,

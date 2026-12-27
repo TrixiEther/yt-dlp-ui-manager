@@ -55,7 +55,8 @@ public partial class DownloadPanel : UserControl
     {
         bool history = HistoryTab.IsChecked == true;
         var rows = history ? jobs.Where(j => !j.Active).OrderByDescending(j => j.Ended).ThenByDescending(j => j.Id)
-            : jobs.Where(j => j.Active).OrderBy(j => j.Id);
+            : jobs.Where(j => j.Active).OrderByDescending(j => j.State == DownloadState.Running)
+                .ThenBy(j => j.Schedule != null).ThenBy(j => j.Id);
         Rows.ItemsSource = rows.ToList();
         Empty.Visibility = Rows.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyIcon.Text = history ? "\uE81C" : "\uE896";

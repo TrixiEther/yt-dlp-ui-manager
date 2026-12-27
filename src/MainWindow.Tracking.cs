@@ -64,11 +64,39 @@ public partial class MainWindow
                 try { tray.Notify(count, text); }
                 catch (Exception ex) { TrackingMessage("Не удалось показать уведомление. " + ex.Message, true); }
             };
-            updateTimer.Tick += (_, _) => ScheduleChecks(false);
+            monitor.SweepFinished += () => RunAutomation(true);
+            updateTimer.Tick += (_, _) =>
+            {
+                ScheduleChecks(false);
+                RunAutomation(monitor.Idle.IsCompleted);
+            };
             updateTimer.Start();
             ScheduleChecks(false);
         }
         RefreshTracking();
+        RunAutomation(ChecksIdle.IsCompleted);
+    }
+
+    void RunAutomation(bool sweepComplete)
+    {
+        if (closed || exitRequested || queue == null) return;
+        // Defer admission until all sources in this sweep have had a chance to match the ID.
+        if (sweepComplete && watches.Any(w => w.Waiting > 0))
+        {
+            int added = 0;
+            foreach (var watch in watches.Where(w => w.Waiting > 0))
+            {
+                try { added += store.QueueCandidates(watch); }
+                catch (Exception ex) { TrackingMessage($"Автозагрузка · {watch.Name} · {ex.Message}", true); }
+            }
+            RefreshTracking();
+            if (added > 0)
+            {
+                SyncDownloads();
+                TrackingMessage($"Добавлено по правилам — {added}. Расписание видно в загрузках.");
+            }
+        }
+        if (jobs.Any(j => j.Active && j.Schedule != null)) queue.Wake();
     }
 
     void Checked(Watch watch, CheckResult result)
@@ -167,10 +195,23 @@ public partial class MainWindow
                 case "check":
                     CheckNow(watch.Id);
                     break;
+                case "rule":
+                    var editor = new RuleWindow(store, watch, Folder.Text, theme.Choice) { Owner = this };
+                    if (editor.ShowDialog() != true) return;
+                    RefreshTracking();
+                    SyncDownloads();
+                    RunAutomation(ChecksIdle.IsCompleted);
+                    TrackingMessage(editor.SavedEnabled
+                        ? "Правило сохранено. Автозагрузка действует для новых поступлений."
+                        : "Автозагрузка выключена. Ожидающие задания этой подписки отменены.");
+                    break;
                 case "remove":
+                    if (watch.Automatic && MessageBox.Show(this, "Отключить подписку и отменить ожидающие автозагрузки?",
+                            watch.Name, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                     monitor?.Cancel(watch.Id);
                     store.Unfollow(watch.Id);
                     RefreshTracking();
+                    SyncDownloads();
                     TrackingMessage("Отслеживание отключено. Видео остались в ленте.");
                     break;
             }

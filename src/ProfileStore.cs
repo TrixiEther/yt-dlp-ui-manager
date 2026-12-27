@@ -104,6 +104,12 @@ internal sealed partial class CatalogStore
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
+        using var used = Command(tx, """
+            SELECT 1 FROM Watches WHERE json_extract(RuleJson,'$.Enabled')=1
+            AND json_extract(RuleJson,'$.ProfileId')=$id LIMIT 1
+            """, ("$id", id));
+        if (used.ExecuteScalar() != null)
+            throw new InvalidOperationException("Профиль выбран для автозагрузки. Сначала измените правило подписки.");
         Execute(tx, "DELETE FROM Profiles WHERE Id=$id AND (SELECT COUNT(*) FROM Profiles)>1", ("$id", id));
         using var changed = Command(tx, "SELECT changes()");
         if ((long)changed.ExecuteScalar()! != 1) throw new InvalidOperationException("Нужно оставить хотя бы один профиль.");

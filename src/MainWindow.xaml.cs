@@ -532,7 +532,7 @@ public partial class MainWindow : Window
     void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedChannel is not { } channel || MessageBox.Show(this,
-            $"Убрать «{channel.Name}» и его плейлисты из каталога? Скачанные файлы останутся на диске.",
+            $"Убрать «{channel.Name}» и его плейлисты из каталога? Ожидающие автозагрузки отменятся. Скачанные файлы останутся на диске.",
             "Убрать канал", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         indexer?.Cancel(channel.Id);
         foreach (var watch in watches.Where(w => w.Channel.Id == channel.Id)) monitor?.Cancel(watch.Id);
@@ -541,6 +541,7 @@ public partial class MainWindow : Window
         updatingChannels = true;
         channels.Remove(channel);
         SelectChannel(channels.FirstOrDefault());
+        SyncDownloads();
         SetStatus("Канал убран из списка.");
         Save();
     }

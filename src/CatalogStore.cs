@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 4) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 5) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -91,6 +91,7 @@ internal sealed partial class CatalogStore
         if (current < 2) CreateDownloads(tx);
         if (current < 3) CreateProfiles(tx);
         if (current < 4) CreateTracking(tx);
+        if (current < 5) CreateAutomation(tx);
         tx.Commit();
     }
 

@@ -16,6 +16,7 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
     public event Action<Watch, CheckResult>? Completed;
     public event Action<string>? Failed;
     public event Action<int, string>? Alert;
+    public event Action? SweepFinished;
 
     public static ScanSource YouTubeScan(CatalogStore store, YtDlp engine) => async (watch, full, token) =>
     {
@@ -112,5 +113,6 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
         }
         catch (Exception ex) { if (!stopped) Failed?.Invoke(ex.Message); }
         if (!stopped && alerts > 0) Alert?.Invoke(alerts, first);
+        if (!stopped) SweepFinished?.Invoke();
     }
 }

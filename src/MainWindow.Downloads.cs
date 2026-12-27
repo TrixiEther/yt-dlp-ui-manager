@@ -80,6 +80,8 @@ public partial class MainWindow
                 NotifyDownloads("Сохранено — " + Path.GetFileName(completedPath));
                 if (operation == null) ShowButton.Visibility = Visibility.Visible;
             }
+            else if (finished.RetryAt != null && finished.Active)
+                NotifyDownloads($"{finished.Error} Следующая проверка в {finished.RetryAt.Value.ToLocalTime():HH:mm}.", true);
             else if (finished.Error != null) NotifyDownloads("Ошибка загрузки. " + finished.Error, true);
             else if (finished.State == DownloadState.Cancelled) NotifyDownloads("Загрузка отменена.");
         }
@@ -202,7 +204,9 @@ public partial class MainWindow
         AllVideosButton.SetResourceReference(BackgroundProperty, "Sidebar");
         Transfers.Select(history);
         if (scan == null) NotifyDownloads(queue == null ? "Обработчик очереди недоступен."
-            : queue.Paused ? "Очередь на паузе. Нажмите «Продолжить»." : "Задания выполняются по одному. Одинаковые ID пропускаются.",
+            : queue.Paused ? "Очередь на паузе. Нажмите «Продолжить»."
+            : jobs.Any(j => j.Active && j.Schedule != null) ? "Сначала идут ручные загрузки. Автоматические стартуют по местному времени при достаточном месте на диске."
+            : "Задания выполняются по одному. Одинаковые ID пропускаются.",
             queue == null);
         _ = CheckFilesAsync();
     }

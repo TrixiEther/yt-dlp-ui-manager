@@ -11,6 +11,11 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     string? Playlist, string Root, string Folder, DownloadState State, DateTimeOffset Created, DateTimeOffset? Ended,
     string? FilePath, long? Bytes, string? Error, bool Imported, DownloadProfile? Profile = null)
 {
+    public long? AutoWatchId { get; init; }
+    public AutoSchedule? Schedule { get; init; }
+    public DateTimeOffset? RetryAt { get; init; }
+    public string? AutomaticInfo => Schedule == null ? null : "Авто  ·  " + Schedule.Summary
+        + $"  ·  Резерв {Schedule.ReserveGiB} ГиБ" + (Active && RetryAt != null ? $"  ·  Повтор в {RetryAt.Value.ToLocalTime():HH:mm}" : "");
     public string ProfileLabel => Profile == null || Imported ? ""
         : Profile.Name == DownloadProfile.HeightLabel(Profile.MaxHeight) ? Profile.Description
         : $"{Profile.Name}  ·  {Profile.Description}";
@@ -28,6 +33,8 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public string Label => State switch
     {
         DownloadState.Running => "Скачивается",
+        DownloadState.Queued when RetryAt != null => "Ожидает диск",
+        DownloadState.Queued when Schedule != null => "По расписанию",
         DownloadState.Queued => "В очереди",
         DownloadState.Cancelled => "Отменено",
         DownloadState.Failed => "Ошибка",

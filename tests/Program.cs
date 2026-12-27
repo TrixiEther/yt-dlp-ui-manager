@@ -70,6 +70,7 @@ static class Program
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         ProfileChecks.Run(root);
         TrackingChecks.Run(root).GetAwaiter().GetResult();
+        AutomationChecks.Run(root).GetAwaiter().GetResult();
         if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
 
         // Explicit integration check. Use a separate settings file and an isolated output directory.
@@ -445,6 +446,7 @@ static class Program
         string prefs = Path.Combine(directory, "settings.json");
         var db = new CatalogStore(directory);
         db.Initialize([page.Channel]);
+        db.Paused = true; // Exercise the real scheduling UI without starting any media downloads.
         db.SavePage(page, default);
         db.SavePlaylists(page.Channel.Id, [new Playlist("PLtest", "Лекции по физике", null)], default);
         db.ReplaceVideos(page.Channel, db.Playlists(page.Channel.Id).Single(), [page.Videos[0]], default);
@@ -499,6 +501,37 @@ static class Program
         Click(notify);
         Check(!db.Watches()[0].Notify, "WPF notification switch saved");
         db.ConfigureWatch(db.Watches()[1].Id, 60, false, DateTimeOffset.UtcNow);
+        ui.Subscriptions.Rows.UpdateLayout();
+        var target = (ListBoxItem)ui.Subscriptions.Rows.ItemContainerGenerator.ContainerFromIndex(1);
+        var editRule = ui.Dispatcher.InvokeAsync(() =>
+        {
+            var editor = ui.OwnedWindows.OfType<RuleWindow>().Single();
+            try
+            {
+                Check(editor.EnableRule.IsChecked == false && editor.Mode.SelectedIndex == 1, "New rule is opt-in with a night preset");
+                editor.EnableRule.IsChecked = true;
+                editor.Mode.SelectedIndex = 2;
+                editor.StartTime.Text = "25:00";
+                Click(editor.SaveRule);
+                Check(editor.IsVisible && !db.Watches()[1].Automatic, "Invalid local time cannot enable a rule");
+                editor.StartTime.Text = "22:30";
+                editor.Include.Text = "свет, небо";
+                editor.Exclude.Text = "анонс, трейлер";
+                editor.Minimum.Text = "5";
+                editor.Maximum.Text = "45";
+                editor.Profile.SelectedIndex = 2;
+                editor.Reserve.Text = "10";
+                Snapshot(editor, root, "rule-initial");
+                Click(editor.SaveRule);
+            }
+            finally { if (editor.IsVisible) editor.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(FindButton(target, "rule")!);
+        if (!editRule.Task.IsCompleted) throw new Exception(ui.Subscriptions.Note.Text);
+        editRule.Task.GetAwaiter().GetResult();
+        Check(db.Watches()[1].Rule is { Enabled: true, ProfileId: "hd", Schedule.ReserveGiB: 10 }, "WPF rule persisted");
+        await Task.Delay(150);
+        Snapshot(ui, root, "automation");
         updated = true;
         ui.Close();
         Check(!ui.IsVisible && ui.IsLoaded, "Close to tray keeps window alive");
@@ -508,6 +541,31 @@ static class Program
         await Task.Delay(100);
         Click(ui.Subscriptions.Back);
         Check(ui.IsVisible && ui.UnreadText.Text == "2" && ui.Videos.Items.Count == 2, "Hidden checks and restore with unread counter");
+        Check(db.Paused && db.Jobs().Count == 2 && db.Jobs().All(j => j.State == DownloadState.Queued &&
+            j.AutoWatchId == db.Watches()[1].Id && j.Profile?.Id == "hd"), "Hidden monitor queues matching videos with the playlist's profile");
+        Click(ui.DownloadsButton);
+        await Task.Delay(150);
+        Snapshot(ui, root, "scheduled");
+        Click(ui.NewsButton);
+        Click(ui.SubscriptionsButton);
+        ui.Subscriptions.Rows.UpdateLayout();
+        target = (ListBoxItem)ui.Subscriptions.Rows.ItemContainerGenerator.ContainerFromIndex(1);
+        var reopen = ui.Dispatcher.InvokeAsync(() =>
+        {
+            var editor = ui.OwnedWindows.OfType<RuleWindow>().Single();
+            try
+            {
+                Check(editor.EnableRule.IsChecked == true && editor.StartTime.Text == "22:30" &&
+                    editor.Preview.Text.EndsWith("— 2") && editor.Profile.SelectedIndex == 2, "Reopen rule, sample matches new arrivals");
+                Snapshot(editor, root, "rule");
+                editor.Mode.SelectedIndex = 0;
+                Check(editor.Times.Visibility == Visibility.Collapsed, "All-day preset hides time inputs");
+            }
+            finally { editor.Close(); }
+        }, DispatcherPriority.ApplicationIdle);
+        Click(FindButton(target, "rule")!);
+        reopen.Task.GetAwaiter().GetResult();
+        Click(ui.Subscriptions.Back);
         Snapshot(ui, root, "feed");
         ui.Width = ui.MinWidth;
         ui.Height = ui.MinHeight;
@@ -543,11 +601,11 @@ static class Program
         await WaitForIdle(window);
     }
 
-    static Button? FindButton(DependencyObject node)
+    static Button? FindButton(DependencyObject node, string? tag = null)
     {
-        if (node is Button button) return button;
+        if (node is Button button && (tag == null || Equals(tag, button.Tag))) return button;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            if (FindButton(VisualTreeHelper.GetChild(node, i)) is { } result) return result;
+            if (FindButton(VisualTreeHelper.GetChild(node, i), tag) is { } result) return result;
         return null;
     }
 

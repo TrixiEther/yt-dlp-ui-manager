@@ -13,7 +13,7 @@
             <TextBlock x:Name="Heading" Text="Подписки" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="23" />
         </DockPanel>
         <TextBlock DockPanel.Dock="Top" Margin="0,0,14,18" Style="{StaticResource Small}" TextWrapping="Wrap"
-                   Text="В ленту попадут видео, найденные после первой проверки. Можно отключить уведомления Windows для отдельных подписок." />
+                   Text="Проверки пополняют ленту. В «Автозагрузке» можно выбрать дни, часы и фильтры для каждой подписки." />
         <StackPanel DockPanel.Dock="Bottom" Margin="0,8,12,0">
             <TextBlock x:Name="Note" Margin="0,0,0,10" TextWrapping="Wrap" Style="{StaticResource Small}" MaxHeight="54" />
             <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}" Padding="0,14,0,0">
@@ -21,7 +21,7 @@
                     <DockPanel>
                         <Button x:Name="TestNotification" Content="Тест уведомлений" Style="{StaticResource Quiet}"
                                 DockPanel.Dock="Right" ToolTip="Показать одно тестовое уведомление Windows" />
-                        <CheckBox x:Name="Keep" VerticalAlignment="Center" Content="При закрытии окна оставаться в трее" />
+                        <CheckBox x:Name="Keep" HorizontalAlignment="Left" VerticalAlignment="Center" Content="При закрытии окна оставаться в трее" />
                     </DockPanel>
                     <TextBlock Style="{StaticResource Small}" Margin="0,7,0,0" TextWrapping="Wrap"
                                Text="Сворачивание скрывает окно. Для полной остановки проверок выберите «Выход» в меню значка." />
@@ -87,6 +87,27 @@
                                         Height="34" Padding="10,0" />
                                 <CheckBox IsChecked="{Binding Notify, Mode=OneWay}" Click="Notify_Click" VerticalAlignment="Center"
                                           Content="Уведомления" FontSize="13" Margin="14,0,0,0" />
+                            </DockPanel>
+                            <DockPanel Margin="0,12,0,0">
+                                <Button DockPanel.Dock="Right" Click="Row_Click" Tag="rule" Height="34"
+                                        Padding="12,0" FontSize="13" ToolTip="Правило и расписание автоматических загрузок">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Symbol}" Text="&#xE823;" FontSize="15" Margin="0,0,8,0" />
+                                        <TextBlock Text="Автозагрузка" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Text="{Binding AutomationText}" TextWrapping="Wrap" Margin="0,0,8,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Small}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Automatic}" Value="True">
+                                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource Ink}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                             </DockPanel>
                         </StackPanel>
                     </DataTemplate>

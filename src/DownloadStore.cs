@@ -26,8 +26,9 @@ internal sealed partial class CatalogStore
         """);
 
     const string JobsSql = """
-        SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported,ProfileJson
-        FROM Downloads
+        SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported,
+            ProfileJson,a.WatchId,a.ScheduleJson,a.RetryAt
+        FROM Downloads LEFT JOIN AutoJobs a ON a.JobId=Downloads.Id
         """;
 
     static DownloadJob ReadJob(SqliteDataReader r) => new(r.GetInt64(0), r.GetString(1), r.GetString(2),
@@ -35,7 +36,12 @@ internal sealed partial class CatalogStore
         Enum.Parse<DownloadState>(r.GetString(8)), DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)),
         r.IsDBNull(10) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(10)), r[11] as string,
         r[12] as long?, r[13] as string, r.GetBoolean(14),
-        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<DownloadProfile>(r.GetString(15)));
+        r.IsDBNull(15) ? null : JsonSerializer.Deserialize<DownloadProfile>(r.GetString(15)))
+    {
+        AutoWatchId = r[16] as long?,
+        Schedule = r.IsDBNull(17) ? null : JsonSerializer.Deserialize<AutoSchedule>(r.GetString(17)),
+        RetryAt = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(18))
+    };
 
     static DownloadJob? One(SqliteTransaction tx, string condition, params (string, object?)[] args)
     {
@@ -139,34 +145,55 @@ internal sealed partial class CatalogStore
         foreach (var video in videos)
         {
             if (!video.CanDownload || Protected(tx, video.Id) != null) { skipped++; continue; }
-            var (ownerName, folder) = Destination(tx, video, root, channel, playlist);
-            Execute(tx, """
-                INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
-                VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued',$profile)
-                """, ("$id", video.Id), ("$title", video.Title), ("$image", video.Thumbnail),
-                ("$channel", ownerName), ("$playlist", playlist?.Title), ("$root", root), ("$folder", folder),
-                ("$profile", snapshot));
+            InsertJob(tx, video, root, channel, playlist, snapshot);
             added++;
         }
         tx.Commit();
         return (added, skipped);
     }
 
-    public DownloadJob? TakeNext()
+    static void InsertJob(SqliteTransaction tx, Video video, string root, Channel? channel, Playlist? playlist, string snapshot)
     {
-        using var db = Open();
-        using var tx = db.BeginTransaction();
-        var next = One(tx, """
-            State='Queued' AND (SELECT Paused FROM QueueSettings)=0
-            AND NOT EXISTS(SELECT 1 FROM Downloads WHERE State='Running') ORDER BY Id
-            """);
-        if (next == null) return null;
-        Execute(tx, "UPDATE Downloads SET State='Running',Started=unixepoch() WHERE Id=$id", ("$id", next.Id));
-        tx.Commit();
-        return next with { State = DownloadState.Running };
+        var (ownerName, folder) = Destination(tx, video, root, channel, playlist);
+        Execute(tx, """
+            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
+            VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued',$profile)
+            """, ("$id", video.Id), ("$title", video.Title), ("$image", video.Thumbnail),
+            ("$channel", ownerName), ("$playlist", playlist?.Title), ("$root", root), ("$folder", folder),
+            ("$profile", snapshot));
     }
 
-    public void Finish(DownloadJob job, DownloadState state, string? file = null, string? error = null, bool imported = false)
+    public DownloadJob? TakeNext(DateTimeOffset? localTime = null)
+    {
+        var now = localTime ?? DateTimeOffset.Now;
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var select = Command(tx, JobsSql + " WHERE " + """
+            State='Queued' AND (SELECT Paused FROM QueueSettings)=0
+            AND NOT EXISTS(SELECT 1 FROM Downloads WHERE State='Running')
+            AND (a.RetryAt IS NULL OR a.RetryAt <= $now)
+            ORDER BY a.JobId IS NOT NULL,Id
+            """, ("$now", now.ToUnixTimeSeconds()));
+        DownloadJob? next = null;
+        using (var r = select.ExecuteReader())
+            while (r.Read())
+            {
+                var job = ReadJob(r);
+                if (job.Schedule?.Allows(now) == false) continue;
+                next = job;
+                break;
+            }
+        if (next == null) return null;
+        Execute(tx, """
+            UPDATE Downloads SET State='Running',Started=unixepoch(),Error=NULL WHERE Id=$id;
+            UPDATE AutoJobs SET RetryAt=NULL WHERE JobId=$id
+            """, ("$id", next.Id));
+        tx.Commit();
+        return next with { State = DownloadState.Running, RetryAt = null, Error = null };
+    }
+
+    public void Finish(DownloadJob job, DownloadState state, string? file = null, string? error = null, bool imported = false,
+        DateTimeOffset? retry = null)
     {
         if (state == DownloadState.Completed)
         {
@@ -174,13 +201,31 @@ internal sealed partial class CatalogStore
             DownloadPaths.CheckMedia(file, job.VideoId);
         }
         using var db = Open();
-        using var cmd = Command(db, """
+        using var tx = db.BeginTransaction();
+        if (state == DownloadState.Queued && job.AutoWatchId is { } watch)
+        {
+            using var rule = Command(tx, "SELECT 1 FROM Watches WHERE Id=$id AND json_extract(RuleJson,'$.Enabled')=1",
+                ("$id", watch));
+            if (rule.ExecuteScalar() == null)
+            {
+                state = DownloadState.Cancelled;
+                error = null;
+            }
+            else
+                Execute(tx, """
+                    UPDATE AutoJobs SET RetryAt=$time,
+                    ScheduleJson=(SELECT json_extract(RuleJson,'$.Schedule') FROM Watches WHERE Id=$w)
+                    WHERE JobId=$id
+                    """, ("$w", watch), ("$time", retry?.ToUnixTimeSeconds()), ("$id", job.Id));
+        }
+        using var cmd = Command(tx, """
             UPDATE Downloads SET State=$state, Ended=CASE WHEN $state='Queued' THEN NULL ELSE unixepoch() END,
                 FilePath=$file, Bytes=$size, Error=$error, Imported=$imported
             WHERE Id=$id AND State=$previous AND State IN ('Queued','Running')
             """, ("$state", state.ToString()), ("$file", file), ("$size", file == null ? null : new FileInfo(file).Length),
             ("$error", error), ("$id", job.Id), ("$previous", job.State.ToString()), ("$imported", imported));
         if (cmd.ExecuteNonQuery() != 1) throw new InvalidOperationException("Состояние задания изменилось.");
+        tx.Commit();
     }
 
     public void Retry(DownloadJob job, bool replaceMissing = false)
