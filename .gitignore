@@ -9,3 +9,18 @@ catalog*.db*
 settings.json*
 events.jsonl*
 *.wixpdb
+
+# Local settings, credentials and diagnostic exports
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+*.log
+*.sqlite
+*.sqlite3
+cookies*.txt
+*.info.json
+before-msi-*/
