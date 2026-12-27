@@ -33,10 +33,12 @@ public partial class MainWindow : Window
     Channel? SelectedChannel => Channels.SelectedItem as Channel;
     Video? SelectedVideo => Videos.SelectedItem as Video;
 
-    public MainWindow() : this(Preferences.DefaultFile) { }
+    public MainWindow() : this(Preferences.DefaultFile, enableTray: true) { }
 
-    internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null)
+    internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null, bool enableTray = false, ScanSource? scanSource = null)
     {
+        this.enableTray = enableTray;
+        this.scanSource = scanSource;
         this.settingsFile = settingsFile;
         var directory = Path.GetDirectoryName(settingsFile)!;
         thumbnails = new Thumbnails(Path.Combine(directory, "images"));
@@ -73,6 +75,7 @@ public partial class MainWindow : Window
         theme.Apply((Appearance)choice.Tag);
         choice.IsChecked = true;
         Folder.Text = settings.Folder;
+        KeepInTray.IsChecked = settings.CloseToTray;
         Transfers.Images = thumbnails;
         Transfers.Requested += TransferAction;
         searchDelay.Tick += (_, _) => { searchDelay.Stop(); RenderCatalog(); };
@@ -105,11 +108,13 @@ public partial class MainWindow : Window
 
     async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (started) return;
+        started = true;
         if (settingsWarning != null)
             MessageBox.Show(this, settingsWarning, "Локальные данные", MessageBoxButton.OK, MessageBoxImage.Warning);
         if (!storageReady)
         {
-            ProfileBar.IsEnabled = DownloadsButton.IsEnabled = ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = AllVideosButton.IsEnabled = false;
+            NewsButton.IsEnabled = ProfileBar.IsEnabled = DownloadsButton.IsEnabled = ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = AllVideosButton.IsEnabled = false;
             SetStatus(settingsWarning ?? "Каталог недоступен.", true);
             return;
         }
@@ -146,19 +151,31 @@ public partial class MainWindow : Window
             if (channels.Count == 0) ChannelInput.Focus();
             else SetStatus("Локальный каталог открыт.");
         }
-        if (!closeAfterCancel) StartDownloads();
+        if (!closeAfterCancel && !closed)
+        {
+            StartDownloads();
+            StartTracking();
+        }
     }
 
     async void OnClosing(object? sender, CancelEventArgs e)
     {
         if (stoppingQueue) { e.Cancel = true; return; }
+        if (!exitRequested && tray != null && KeepInTray.IsChecked == true)
+        {
+            e.Cancel = true;
+            HideInTray();
+            return;
+        }
         if (queue?.Current != null && !closeAfterCancel && MessageBox.Show(this,
                 "Приостановить загрузку и закрыть приложение? Задания сохранятся в очереди.",
                 "Загрузка не завершена", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
+            exitRequested = false;
             e.Cancel = true;
             return;
         }
+        exitRequested = true;
         if (operation != null)
         {
             e.Cancel = true;
@@ -166,12 +183,14 @@ public partial class MainWindow : Window
             operation.Cancel();
             return;
         }
-        if (queue != null && !queue.Idle.IsCompleted)
+        updateTimer.Stop();
+        var monitorStop = monitor?.StopAsync() ?? Task.CompletedTask;
+        if (!monitorStop.IsCompleted || queue != null && !queue.Idle.IsCompleted)
         {
             e.Cancel = true;
             stoppingQueue = true;
             IsEnabled = false;
-            try { await queue.StopAsync(); }
+            try { await Task.WhenAll(monitorStop, queue?.StopAsync() ?? Task.CompletedTask); }
             finally
             {
                 stoppingQueue = false;
@@ -180,6 +199,8 @@ public partial class MainWindow : Window
             return;
         }
         scan?.Cancel();
+        tray?.Dispose();
+        tray = null;
         queue?.Dispose();
         closed = true;
         searchDelay.Stop();
@@ -190,21 +211,25 @@ public partial class MainWindow : Window
     void Save()
     {
         if (!storageReady) return;
-        try { new Preferences(null, SelectedChannel?.Id ?? "*", Folder.Text.Trim(), theme.Choice).Save(settingsFile); }
+        try { new Preferences(null, SelectedChannel?.Id ?? "*", Folder.Text.Trim(), theme.Choice, KeepInTray.IsChecked == true).Save(settingsFile); }
         catch (Exception ex) { SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
     }
 
-    void SelectChannel(Channel? channel)
+    void SelectChannel(Channel? channel, bool feed = false)
     {
+        showingNews = feed;
         ShowLibrary();
         updatingChannels = true;
         Channels.SelectedItem = channel;
         if (channel != null) Channels.ScrollIntoView(channel);
         updatingChannels = false;
         ChannelCount.Text = channels.Count.ToString();
-        NoChannels.Visibility = Welcome.Visibility = channels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Catalog.Visibility = channels.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        AllVideosButton.SetResourceReference(BackgroundProperty, channel == null ? "Soft" : "Sidebar");
+        NoChannels.Visibility = channels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Welcome.Visibility = channels.Count == 0 && !feed ? Visibility.Visible : Visibility.Collapsed;
+        Catalog.Visibility = channels.Count == 0 && !feed ? Visibility.Collapsed : Visibility.Visible;
+        AllVideosButton.SetResourceReference(BackgroundProperty, channel == null && !feed ? "Soft" : "Sidebar");
+        FeedFilters.Visibility = ReadAll.Visibility = CheckFeed.Visibility = SubscriptionsButton.Visibility =
+            feed ? Visibility.Visible : Visibility.Collapsed;
         ChannelTabs.Visibility = channel == null ? Visibility.Collapsed : Visibility.Visible;
         ShowSection(false);
     }
@@ -217,11 +242,12 @@ public partial class MainWindow : Window
         VideosTab.IsChecked = !playlists;
         PlaylistsTab.IsChecked = playlists;
         PlaylistBack.Visibility = playlist != null ? Visibility.Visible : Visibility.Collapsed;
-        ChannelTitle.Text = playlist?.Title ?? SelectedChannel?.Name ?? "Все видео";
+        ChannelTitle.Text = showingNews ? "Новые видео" : playlist?.Title ?? SelectedChannel?.Name ?? "Все видео";
         SearchBox.Tag = listingPlaylists ? "Поиск плейлистов" : "Поиск по названию или автору";
         SearchBox.Clear();
         searchDelay.Stop();
         limit = YouTube.PageSize;
+        RefreshTracking();
         RenderCatalog();
     }
 
@@ -270,7 +296,8 @@ public partial class MainWindow : Window
             }
             else
             {
-                var results = store.Search(channel?.Id, currentPlaylist?.Id, query, limit);
+                var results = store.Search(channel?.Id, currentPlaylist?.Id, query, limit, showingNews,
+                    UnreadOnly.IsChecked == true, HideSaved.IsChecked == true);
                 total = results.Total;
                 // Avoid resetting the scroll position while the rest of the catalog is being indexed.
                 if (!videos.SequenceEqual(results.Rows))
@@ -289,6 +316,7 @@ public partial class MainWindow : Window
                 VideoCount.Text = $"{total} видео";
             }
             EmptyPage.Text = total > 0 ? "" : query.Length > 0 ? "Ничего не найдено. Измените запрос."
+                : showingNews ? FeedHint()
                 : listingPlaylists ? store.State(channel!.Id).HasPlaylists ? "У канала нет публичных плейлистов." : "Список плейлистов ещё не загружен."
                 : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
             UpdateControls();
@@ -343,6 +371,7 @@ public partial class MainWindow : Window
         ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
         RefreshButton.IsEnabled = ready && engine != null;
         DownloadsButton.IsEnabled = ready && storageReady;
+        NewsButton.IsEnabled = FollowButton.IsEnabled = ready && storageReady;
         UpdateDownloadAction();
         Bar.Visibility = CancelButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
         CancelButton.IsEnabled = true;
@@ -433,6 +462,12 @@ public partial class MainWindow : Window
     async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedChannel is not { } channel) return;
+        if (!listingPlaylists && CurrentWatch is { } watch && monitor != null)
+        {
+            CheckNow(watch.Id);
+            if (currentPlaylist == null && indexer?.Contains(channel.Id) != true) await RefreshPlaylistsAsync(channel);
+            return;
+        }
         if (currentPlaylist != null) await RefreshPlaylistAsync(channel, currentPlaylist);
         else if (listingPlaylists) await RefreshPlaylistsAsync(channel);
         else await LoadChannelAsync(channel.Url, false);
@@ -500,6 +535,7 @@ public partial class MainWindow : Window
             $"Убрать «{channel.Name}» и его плейлисты из каталога? Скачанные файлы останутся на диске.",
             "Убрать канал", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         indexer?.Cancel(channel.Id);
+        foreach (var watch in watches.Where(w => w.Channel.Id == channel.Id)) monitor?.Cancel(watch.Id);
         try { store.Remove(channel.Id); }
         catch (Exception ex) { SetStatus(ex.Message, true); return; }
         updatingChannels = true;

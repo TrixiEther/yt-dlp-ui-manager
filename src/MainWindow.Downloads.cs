@@ -71,6 +71,7 @@ public partial class MainWindow
         runningJob = queue?.Current?.Id;
         jobs = store.Jobs();
         RenderDownloads();
+        if (showingNews && HideSaved.IsChecked == true) RenderCatalog(preserve: true);
         if (previous != null && previous != runningJob && jobs.Find(j => j.Id == previous) is { } finished)
         {
             if (finished.CanOpen)
@@ -178,19 +179,23 @@ public partial class MainWindow
 
     void Channels_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (Transfers.IsVisible) ShowLibrary();
+        if (Transfers.IsVisible || Subscriptions.IsVisible) ShowLibrary();
     }
 
     void ShowLibrary()
     {
+        Subscriptions.Visibility = Visibility.Collapsed;
+        NewsButton.SetResourceReference(BackgroundProperty, showingNews ? "Soft" : "Sidebar");
         Transfers.Visibility = Visibility.Collapsed;
         LibraryPane.Visibility = LibraryFooter.Visibility = Visibility.Visible;
         DownloadsButton.SetResourceReference(BackgroundProperty, "Sidebar");
-        AllVideosButton.SetResourceReference(BackgroundProperty, SelectedChannel == null ? "Soft" : "Sidebar");
+        AllVideosButton.SetResourceReference(BackgroundProperty, SelectedChannel == null && !showingNews ? "Soft" : "Sidebar");
     }
 
     void ShowDownloads(bool history)
     {
+        Subscriptions.Visibility = Visibility.Collapsed;
+        NewsButton.SetResourceReference(BackgroundProperty, "Sidebar");
         LibraryPane.Visibility = LibraryFooter.Visibility = Visibility.Collapsed;
         Transfers.Visibility = Visibility.Visible;
         DownloadsButton.SetResourceReference(BackgroundProperty, "Soft");

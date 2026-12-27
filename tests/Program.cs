@@ -69,6 +69,7 @@ static class Program
         CheckStore(root, page);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         ProfileChecks.Run(root);
+        TrackingChecks.Run(root).GetAwaiter().GetResult();
         if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
 
         // Explicit integration check. Use a separate settings file and an isolated output directory.
@@ -77,7 +78,8 @@ static class Program
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/yt-dlp-ui-manager;component/Theme.xaml", UriKind.Relative) });
         var testFile = Path.Combine(root, "live.json");
         bool windowsDark = false;
-        var window = new MainWindow(testFile, args.Contains("--themes") ? () => windowsDark : null)
+        var window = new MainWindow(testFile, args.Contains("--themes") ? () => windowsDark : null,
+            enableTray: args.Contains("--catalog"))
         {
             ShowInTaskbar = false, ShowActivated = false, Opacity = 0
         };
@@ -175,6 +177,7 @@ static class Program
                     Snapshot(offline, root, "small-queue");
                     Check(offline.Transfers.Rows.Items.Count == 4, "Queue rows");
                     offline.Close();
+                    await CheckTrackerWindow(root, page, args.Contains("--notice"));
                     if (!args.Contains("--catalog") && !args.Contains("--live") && !args.Contains("--themes")) { app.Shutdown(0); return; }
                 }
                 if (args.Contains("--themes"))
@@ -279,6 +282,11 @@ static class Program
                     await Task.Delay(1000);
                     Check(window.Videos.Items.Count > 0 && window.DownloadButton.IsEnabled, "Downloadable playlist contents");
                     Snapshot(window, root, "playlist");
+                    Click(window.FollowButton);
+                    await window.ChecksIdle.WaitAsync(TimeSpan.FromMinutes(2));
+                    var tracked = new CatalogStore(root);
+                    Check(tracked.Watches().Single().LastFull.HasValue && tracked.UnreadCount() == 0,
+                        "Live playlist baseline without notifications");
                     Click(window.PlaylistBack);
                     Check(window.PlaylistList.Items[0] is Playlist { Count: > 0 }, "Stored playlist count");
                     Click(window.AllVideosButton);
@@ -293,8 +301,37 @@ static class Program
                     await WaitForIdle(window);
                     Check(window.Videos.Items.Count == YouTube.PageSize && window.Channels.Items.Count == 1, "Refresh, no duplicate channels");
                     await WaitForIndex(window);
+                    Click(window.FollowButton);
+                    await window.ChecksIdle.WaitAsync(TimeSpan.FromMinutes(2));
+                    Check(tracked.Watches().Count == 2 && tracked.Watches().All(w => w.LastFull.HasValue) && tracked.UnreadCount() == 0,
+                        "Live channel baseline and independent playlist");
+                    Click(window.NewsButton);
+                    Click(window.SubscriptionsButton);
+                    await Task.Delay(150);
+                    Snapshot(window, root, "subscriptions");
+                    Click(window.Subscriptions.Back);
+                    Click(window.AllVideosButton);
+                    window.Channels.SelectedIndex = 0;
                     if (!args.Contains("--live"))
                     {
+                        // Replay the last three additions against an older snapshot, in this test database only.
+                        var owner = tracked.Watches().Single(w => w.Playlist == null);
+                        var items = tracked.Search(owner.Channel.Id, null, "", 5000).Rows;
+                        tracked.Unfollow(owner.Id);
+                        var now = DateTimeOffset.UtcNow;
+                        long id = tracked.Follow(owner.Channel.Id, null, now);
+                        tracked.ConfigureWatch(id, 60, false, now);
+                        var replay = tracked.Watches().Single(w => w.Id == id);
+                        tracked.ApplyCheck(replay, new(items.Skip(3).ToArray(), true), now.AddHours(-1), default);
+                        tracked.ApplyCheck(replay, new(items, true), now, default);
+                        Click(window.NewsButton);
+                        await Task.Delay(350);
+                        Check(window.Videos.Items.Count == 3 && window.UnreadText.Text == "3", "Feed displays simulated additions with real metadata");
+                        window.OriginalChoice.IsChecked = true;
+                        Snapshot(window, root, "feed-catalog");
+                        window.DarkChoice.IsChecked = true;
+                        Click(window.AllVideosButton);
+                        window.Channels.SelectedIndex = 0;
                         Click(window.DownloadsButton);
                         Click(window.Transfers.Pause);
                         Check(new CatalogStore(root).Paused, "Pause before queue preview");
@@ -310,6 +347,7 @@ static class Program
                         Snapshot(window, root, "queue-catalog");
                         window.OriginalChoice.IsChecked = true;
                         Snapshot(window, root, "queue-original");
+                        window.Subscriptions.Keep.IsChecked = false;
                         app.Shutdown(0);
                         return;
                     }
@@ -399,6 +437,102 @@ static class Program
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         while (window.IndexPanel.IsVisible) await Task.Delay(200, timeout.Token);
         Console.WriteLine(window.Status.Text);
+    }
+
+    static async Task CheckTrackerWindow(string root, Page page, bool testNotice)
+    {
+        string directory = Path.Combine(root, "tray");
+        string prefs = Path.Combine(directory, "settings.json");
+        var db = new CatalogStore(directory);
+        db.Initialize([page.Channel]);
+        db.SavePage(page, default);
+        db.SavePlaylists(page.Channel.Id, [new Playlist("PLtest", "Лекции по физике", null)], default);
+        db.ReplaceVideos(page.Channel, db.Playlists(page.Channel.Id).Single(), [page.Videos[0]], default);
+        new Preferences(null, page.Channel.Id, Path.Combine(Path.GetPathRoot(root)!, "Видео"), Appearance.Original).Save(prefs);
+        bool updated = false;
+        var first = new Video("abc01234567", "Почему небо голубое?", 432, null, null, null, "Тест");
+        var second = new Video("xyz01234567", "Что такое свет", 653, null, null, null, "Тест");
+        Task<ScanResult> Response(Watch watch, bool full, CancellationToken token)
+        {
+            List<Video> items = [page.Videos[0]];
+            if (updated && watch.Playlist == null) items.Insert(0, first);
+            if (updated && watch.Playlist != null) items.AddRange([first, second]);
+            return Task.FromResult(new ScanResult(items, true));
+        }
+        var ui = new MainWindow(prefs, enableTray: true, scanSource: Response)
+            { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
+        ui.Show();
+        await WaitForIdle(ui);
+        Check(ui.ToTray.IsVisible, "Tray icon initialized");
+        Click(ui.FollowButton);
+        await ui.ChecksIdle;
+        Click(ui.PlaylistsTab);
+        await OpenFirstPlaylist(ui);
+        Click(ui.FollowButton);
+        await ui.ChecksIdle;
+        Check(db.Watches().Count == 2 && db.UnreadCount() == 0, "WPF opt-in and silent baseline");
+        Click(ui.NewsButton);
+        Click(ui.SubscriptionsButton);
+        await Task.Delay(150);
+        ui.Subscriptions.Rows.UpdateLayout();
+        Check(ui.Subscriptions.Rows.Items.Count == 2, "WPF subscriptions list");
+        if (testNotice)
+        {
+            var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            ui.NotificationShown += () => shown.TrySetResult();
+            Click(ui.Subscriptions.TestNotification);
+            await Task.WhenAny(shown.Task, Task.Delay(4500));
+            Console.WriteLine(shown.Task.IsCompleted ? "OK  Windows balloon shown" : "Windows did not report balloon display");
+        }
+        var row = (ListBoxItem)ui.Subscriptions.Rows.ItemContainerGenerator.ContainerFromIndex(0);
+        var interval = Child<ComboBox>(row)!;
+        interval.IsDropDownOpen = true;
+        await Task.Delay(100);
+        interval.SelectedIndex = 0;
+        interval.IsDropDownOpen = false;
+        await Task.Delay(100);
+        Check(db.Watches()[0].Minutes == 15, "WPF interval saved");
+        ui.Subscriptions.Rows.UpdateLayout();
+        row = (ListBoxItem)ui.Subscriptions.Rows.ItemContainerGenerator.ContainerFromIndex(0);
+        var notify = Child<CheckBox>(row)!;
+        notify.IsChecked = false;
+        Click(notify);
+        Check(!db.Watches()[0].Notify, "WPF notification switch saved");
+        db.ConfigureWatch(db.Watches()[1].Id, 60, false, DateTimeOffset.UtcNow);
+        updated = true;
+        ui.Close();
+        Check(!ui.IsVisible && ui.IsLoaded, "Close to tray keeps window alive");
+        Click(ui.Subscriptions.CheckAll);
+        await ui.ChecksIdle;
+        ui.RestoreWindow();
+        await Task.Delay(100);
+        Click(ui.Subscriptions.Back);
+        Check(ui.IsVisible && ui.UnreadText.Text == "2" && ui.Videos.Items.Count == 2, "Hidden checks and restore with unread counter");
+        Snapshot(ui, root, "feed");
+        ui.Width = ui.MinWidth;
+        ui.Height = ui.MinHeight;
+        await Task.Delay(150);
+        Snapshot(ui, root, "feed-small");
+        ui.UnreadOnly.IsChecked = true;
+        Click(ui.UnreadOnly);
+        Click(ui.ReadAll);
+        Check(db.UnreadCount() == 0 && ui.Videos.Items.Count == 0, "Mark all and filter WPF feed");
+        Click(ui.SubscriptionsButton);
+        await Task.Delay(150);
+        Snapshot(ui, root, "subscriptions-small");
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ui.Closed += (_, _) => closed.TrySetResult();
+        ui.ExitFromTray();
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(!ui.IsVisible && new WindowInteropHelper(ui).Handle == 0, "Explicit tray exit");
+    }
+
+    static T? Child<T>(DependencyObject node) where T : DependencyObject
+    {
+        if (node is T found) return found;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (Child<T>(VisualTreeHelper.GetChild(node, i)) is { } child) return child;
+        return null;
     }
 
     static async Task OpenFirstPlaylist(MainWindow window)

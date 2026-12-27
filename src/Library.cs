@@ -20,11 +20,15 @@ public sealed record Playlist(string Id, string Title, string? Thumbnail, int? C
 
 public sealed record Video(string Id, string Title, long? Seconds, string? Thumbnail, long? Views, string? LiveStatus, string? Author = null)
 {
+    public string? NewsSource { get; init; }
+    public bool Unread { get; init; }
+    public DateTimeOffset? Discovered { get; init; }
+    public string Byline => NewsSource ?? Author ?? "";
     public string Duration => Seconds is not long t || t <= 0 ? "" : t >= 3600
         ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
     public string Url => $"https://www.youtube.com/watch?v={Id}";
     public bool CanDownload => LiveStatus is not ("is_live" or "is_upcoming" or "post_live");
-    public string Detail => LiveStatus switch
+    public string Detail => Discovered is { } date ? $"Найдено {date.ToLocalTime():dd.MM · HH:mm}" : LiveStatus switch
     {
         "is_live" => "Сейчас в эфире",
         "is_upcoming" => "Запланировано",

@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 3) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 4) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -90,6 +90,7 @@ internal sealed partial class CatalogStore
         }
         if (current < 2) CreateDownloads(tx);
         if (current < 3) CreateProfiles(tx);
+        if (current < 4) CreateTracking(tx);
         tx.Commit();
     }
 
@@ -124,12 +125,16 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         Execute(tx, "DELETE FROM ProfileSelections WHERE ChannelId=$id", ("$id", channelId));
         Execute(tx, "DELETE FROM Channels WHERE Id=$id", ("$id", channelId));
+        Execute(tx, "DELETE FROM News WHERE NOT EXISTS (SELECT 1 FROM NewsSources WHERE VideoId=News.VideoId)");
         RemoveOrphans(tx);
         tx.Commit();
     }
 
     static void RemoveOrphans(SqliteTransaction db) =>
-        Execute(db, "DELETE FROM Videos WHERE NOT EXISTS (SELECT 1 FROM VideoLinks WHERE VideoId=Videos.Id)");
+        Execute(db, """
+            DELETE FROM Videos WHERE NOT EXISTS (SELECT 1 FROM VideoLinks WHERE VideoId=Videos.Id)
+            AND NOT EXISTS (SELECT 1 FROM News WHERE VideoId=Videos.Id)
+            """);
 
     public List<Playlist> Playlists(string channelId)
     {
@@ -161,7 +166,11 @@ internal sealed partial class CatalogStore
                     Thumbnail=COALESCE(excluded.Thumbnail,Playlists.Thumbnail)
                 """, ("$channel", channelId), ("$id", p.Id), ("$title", p.Title), ("$image", p.Thumbnail), ("$position", i));
         }
-        Execute(tx, "DELETE FROM Playlists WHERE ChannelId=$id AND Position=-1", ("$id", channelId));
+        // A missing entry in the public directory must not erase a monitored playlist.
+        Execute(tx, """
+            DELETE FROM Playlists WHERE ChannelId=$id AND Position=-1 AND NOT EXISTS
+            (SELECT 1 FROM Watches w WHERE w.ChannelId=$id AND w.PlaylistId=Playlists.Id)
+            """, ("$id", channelId));
         Execute(tx, "UPDATE Channels SET PlaylistsUpdated=unixepoch() WHERE Id=$id", ("$id", channelId));
         RemoveOrphans(tx);
         token.ThrowIfCancellationRequested();
@@ -243,21 +252,28 @@ internal sealed partial class CatalogStore
 
     static string Normalize(string text) => text.Normalize(NormalizationForm.FormKC).ToUpperInvariant().Replace('Ё', 'Е');
 
-    public VideoResults Search(string? channelId, string? playlistId, string query, int limit)
+    public VideoResults Search(string? channelId, string? playlistId, string query, int limit,
+        bool feed = false, bool unreadOnly = false, bool hideSaved = false)
     {
         using var db = Open();
         using var command = Command(db, "", ("$limit", limit));
-        var sql = new StringBuilder("""
-            SELECT v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,COUNT(*) OVER()
-            FROM Videos v
-            """);
-        if (channelId != null)
+        var sql = new StringBuilder("SELECT v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,COUNT(*) OVER()");
+        if (feed)
         {
-            sql.Append(" JOIN VideoLinks l ON l.VideoId=v.Id WHERE l.ChannelId=$channel AND l.PlaylistId IS $playlist");
+            sql.Append("""
+                ,n.Added,n.Unread,(SELECT group_concat(s.Label,'  ·  ') FROM NewsSources s WHERE s.VideoId=v.Id)
+                FROM Videos v JOIN News n ON n.VideoId=v.Id WHERE 1
+                """);
+            if (unreadOnly) sql.Append(" AND n.Unread=1");
+            if (hideSaved) sql.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
+        }
+        else if (channelId != null)
+        {
+            sql.Append(" FROM Videos v JOIN VideoLinks l ON l.VideoId=v.Id WHERE l.ChannelId=$channel AND l.PlaylistId IS $playlist");
             command.Parameters.AddWithValue("$channel", channelId);
             command.Parameters.AddWithValue("$playlist", (object?)playlistId ?? DBNull.Value);
         }
-        else sql.Append(" WHERE 1");
+        else sql.Append(" FROM Videos v WHERE EXISTS(SELECT 1 FROM VideoLinks l WHERE l.VideoId=v.Id)");
         int i = 0;
         foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
         {
@@ -265,7 +281,8 @@ internal sealed partial class CatalogStore
             sql.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
             command.Parameters.AddWithValue(parameter, word);
         }
-        sql.Append(channelId == null ? " ORDER BY v.rowid LIMIT $limit" : " ORDER BY l.Position LIMIT $limit");
+        sql.Append(feed ? " ORDER BY n.Added DESC,n.rowid DESC LIMIT $limit"
+            : channelId == null ? " ORDER BY v.rowid LIMIT $limit" : " ORDER BY l.Position LIMIT $limit");
         command.CommandText = sql.ToString();
         using var r = command.ExecuteReader();
         var videos = new List<Video>();
@@ -273,8 +290,13 @@ internal sealed partial class CatalogStore
         while (r.Read())
         {
             total = r.GetInt32(7);
-            videos.Add(new(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string,
-                r[4] as long?, r[5] as string, r[6] as string));
+            videos.Add(new Video(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string,
+                r[4] as long?, r[5] as string, r[6] as string)
+            {
+                NewsSource = feed ? r[10] as string : null,
+                Unread = feed && r.GetBoolean(9),
+                Discovered = feed ? DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(8)) : null
+            });
         }
         return new VideoResults(videos, total);
     }

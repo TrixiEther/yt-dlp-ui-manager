@@ -195,6 +195,14 @@ public sealed class YtDlp
                 reason = "Для ролика нет подходящего потока. Выберите «Авто» или измените ограничение качества и добавьте ролик заново.";
             throw new InvalidOperationException(reason);
         }
+        // Some incomplete playlist responses only produce warnings with a successful exit code.
+        if (args.Contains("--flat-playlist"))
+        {
+            string warnings = await stderr;
+            if (warnings.Contains("Incomplete data received", StringComparison.OrdinalIgnoreCase) ||
+                warnings.Contains("Giving up after", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("YouTube вернул неполный список. Предыдущий каталог сохранён.");
+        }
         return await stdout;
     }
 
