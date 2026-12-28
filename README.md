@@ -14,6 +14,8 @@
 
 **Версия 0.9.0** · Windows x64 · C# · .NET 10 · WPF · SQLite
 
+[План развития](ROADMAP.md) · [История версий](CHANGELOG.md) · [Задачи 0.10.0](https://github.com/TrixiEther/yt-dlp-ui-manager/milestone/1) · [Сообщить об ошибке или предложить идею](https://github.com/TrixiEther/yt-dlp-ui-manager/issues/new/choose)
+
 **Уже скачивали видео через yt-dlp?** [Привяжите папку к каналу](#видео-на-диске), проверьте найденные ролики и добавьте их в историю. Счётчик покажет, какая часть коллекции уже на диске, а фильтр **Не скачано** оставит в списке недостающие видео.
 
 - **Каталог.** Ищите видео по названию, автору или ID во всех сохранённых каналах и плейлистах. Ранее открытые списки доступны без сети.
@@ -197,6 +199,8 @@ dotnet run --project src\YtDlpManager.csproj -c Release
 ```
 
 ## Проверки
+
+При отправке Pull Request в `master` [Windows CI](https://github.com/TrixiEther/yt-dlp-ui-manager/actions/workflows/windows.yml) проверяет историю Git, собирает приложение, запускает автономные тесты, собирает и проверяет MSI и EXE. [Как повторить проверки и подготовить выпуск](docs/DEVELOPMENT.md).
 
 ```powershell
 dotnet run --project tests\PrototypeChecks.csproj -c Release

@@ -16,6 +16,8 @@ RULES = {
     "secret assignment": r"""\b(?:password|passwd|api[_-]?key|client[_-]?secret|access[_-]?token|"""
                          r"""refresh[_-]?token|token|secret|cookie|authorization)['"]?\s*[:=]\s*['"]"""
                          r"""(?:bearer\s+)?[\w.+/=-]{8,}""",
+    "plain credential": r"\b(?:password|passwd|api[_-]?key|client[_-]?secret|access[_-]?token|"
+                        r"refresh[_-]?token|token|secret|cookie)\s*[:=]\s*[\w+/=-]{12,}(?![\w.(])",
     "authorization": r"\b(?:authorization:\s*(?:basic|bearer)|bearer)\s+[a-z0-9._+/=-]{16,}",
     "private IP": r"(?<![\d.])(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2}(?![\d.])",
 }
@@ -87,6 +89,15 @@ def check(history):
     if history and git("rev-parse", "--is-shallow-repository").strip() == b"true":
         raise SystemExit("Full history required. Fetch with depth 0.")
     failures, seen = set(), set()
+    if history:
+        # Inspect the owner's time zone without displaying personal Git metadata.
+        rows = git("log", "--reverse", "--format=%h%x00%an%x00%ai%x00%cn%x00%ci", "HEAD").splitlines()
+        owner = rows[0].split(b"\0")[1].lower()
+        for row in rows:
+            sha, author, authored, committer, committed = row.split(b"\0")
+            for name, date in ((author, authored), (committer, committed)):
+                if name.lower() == owner and not date.endswith(b"+0000"):
+                    failures.add(f"{sha.decode()} non-UTC project owner timestamp")
     for label, path, oid, message in entries(history):
         blocked = PRIVATE_FILE.search(path) or next(findings(path), None)
         if blocked:

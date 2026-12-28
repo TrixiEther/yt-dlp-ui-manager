@@ -9,6 +9,7 @@ class PrivacyTests(unittest.TestCase):
             "D:" + r"\Videos\clip", "C:" + r"\\Users\\someone", "/home" + "/user/work",
             "contact" + "@example.org", "ghp_" + "a" * 36, "github_pat_" + "z" * 40,
             "Password = " + "'long-example'", "Bearer " + "X" * 24,
+            "api_key: " + "a" * 24,
             "https://" + "name:password" + "@host/path", "-----BEGIN " + "PRIVATE KEY-----",
             "192.168." + "33.17", "S-1-5-21-" + "11-22-33-44"
         ]:
