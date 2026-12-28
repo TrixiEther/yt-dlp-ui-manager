@@ -17,6 +17,7 @@ public sealed class YtDlp
     const string Processing = "DL_PROCESSING";
     readonly string executable;
     internal DiagnosticLog? Log { get; init; }
+    internal ProxyStore? Proxies { get; init; }
 
     internal static string? Locate(string name) =>
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
@@ -178,27 +179,64 @@ public sealed class YtDlp
         return new Transfer(text, percent);
     }
 
-    async Task<string> RunAsync(string[] args, IProgress<Transfer>? progress, CancellationToken token, Action<string>? onEntry = null)
+    internal ProcessStartInfo StartInfo(string[] args, ProxySettings proxy, out string? input)
     {
-        token.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
+        input = null;
+        if (proxy.Enabled)
+        {
+            if (args.Length < 2 || args[^2] != "--") throw new EngineException(Problem.ProxySettings);
+            input = proxy.InputFor(args[^1]);
+            start.RedirectStandardInput = true;
+            start.StandardInputEncoding = new UTF8Encoding(false);
+            // yt-dlp consumes the proxy and the target together. Neither appears in argv.
+            // Some HLS playlists force a hand-off to FFmpeg even with the native
+            // downloader. FFmpeg has no SOCKS transport. Keep DASH and HTTPS instead.
+            string[] filter = proxy.Kind == ProxyKind.Socks5 ? ["--extractor-args", "youtube:skip=hls"] : [];
+            args = ["--config-locations", "-", "--downloader", "native", .. filter, .. args[..^2]];
+        }
         foreach (var arg in ProcessArguments(args))
             start.ArgumentList.Add(arg);
+        return start;
+    }
+
+    internal async Task<string> RunAsync(string[] args, IProgress<Transfer>? progress, CancellationToken token, Action<string>? onEntry = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var proxy = args is ["--version"] ? ProxySettings.Off : Proxies?.Current ?? ProxySettings.Off;
+        var start = StartInfo(args, proxy, out var input);
 
         using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить yt-dlp.");
-        using var registration = token.Register(() =>
+        void StopProcess()
         {
             try { process.Kill(entireProcessTree: true); }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
-        });
+        }
+        using var registration = token.Register(StopProcess);
 
         var stdout = ReadStreamAsync(process.StandardOutput, progress, onEntry);
         var stderr = ReadStreamAsync(process.StandardError, progress);
+        if (input != null)
+        {
+            try
+            {
+                using var writer = process.StandardInput;
+                await writer.WriteAsync(input).ConfigureAwait(false);
+            }
+            catch (IOException)
+            {
+                // A failed pipe must not cause another attempt without the proxy.
+                StopProcess();
+                await Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                throw new EngineException(Problem.ProxySettings);
+            }
+        }
         await Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (process.ExitCode != 0)
@@ -206,10 +244,13 @@ public sealed class YtDlp
             var errors = (await stderr).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var reason = errors.LastOrDefault(s => s.StartsWith("ERROR:", StringComparison.Ordinal))
                          ?? errors.LastOrDefault() ?? $"Ошибка yt-dlp (код {process.ExitCode}).";
-            var problem = Failures.Classify(reason);
-            if (problem != Problem.Other) throw new EngineException(problem);
+            if (proxy.Enabled && reason.Contains("does not have a playlists tab", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Channel does not have a playlists tab");
             if (reason.Contains("does not have a videos tab", StringComparison.OrdinalIgnoreCase))
-                reason = "На канале нет вкладки «Видео». В этой версии доступны обычные публикации.";
+                throw new InvalidOperationException("На канале нет вкладки «Видео». В этой версии доступны обычные публикации.");
+            // Only fixed messages may leave the adapter for proxied requests.
+            var problem = Failures.Classify(reason, proxy.Enabled);
+            if (problem != Problem.Other) throw new EngineException(problem);
             throw new InvalidOperationException(reason);
         }
         // Some incomplete playlist responses only produce warnings with a successful exit code.
@@ -219,7 +260,7 @@ public sealed class YtDlp
             // yt-dlp can recover after a timeout. Do not retry a successful complete response.
             if (warnings.Contains("Incomplete data received", StringComparison.OrdinalIgnoreCase) ||
                 warnings.Contains("Giving up after", StringComparison.OrdinalIgnoreCase))
-                throw new EngineException(Failures.Classify(warnings));
+                throw new EngineException(Failures.Classify(warnings, proxy.Enabled));
         }
         return await stdout;
     }

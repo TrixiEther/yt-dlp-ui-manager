@@ -9,16 +9,18 @@ public partial class ProfileWindow : Window
     readonly CatalogStore store;
     readonly ProfileScope scope;
     readonly DownloadJob? preview;
+    readonly bool proxyConfigured;
     readonly List<DownloadProfile> saved;
     string id;
     internal DownloadProfile? Once { get; private set; }
 
     internal ProfileWindow(CatalogStore store, ProfileScope scope, DownloadProfile profile, DownloadJob? preview,
-        string note, Appearance appearance)
+        string note, Appearance appearance, bool proxyConfigured)
     {
         this.store = store;
         this.scope = scope;
         this.preview = preview;
+        this.proxyConfigured = proxyConfigured;
         id = profile.Id;
         saved = store.Profiles(scope).Items;
         InitializeComponent();
@@ -105,7 +107,9 @@ public partial class ProfileWindow : Window
             PreviewPath.Text = Path.Combine(job.Folder, DownloadPaths.Template(job)
                 .Replace("%(ext)s", draft.Container == "auto" ? "<формат>" : draft.Container));
             CommandLine.Text = YtDlp.PreviewCommand(job);
-            Message("Предварительный просмотр. Самостоятельный запуск команды не учитывает историю приложения.");
+            Message(proxyConfigured
+                ? "Внешний запуск этой команды не использует прокси и историю приложения."
+                : "Предварительный просмотр. Самостоятельный запуск команды не учитывает историю приложения.");
         }
         catch (ArgumentException ex) { Message(ex.Message, true); }
     }

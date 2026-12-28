@@ -18,7 +18,7 @@ class PrivacyTests(unittest.TestCase):
                 self.assertEqual(next(findings(decode(example.encode("utf-16"))))[1], 1)
 
     def test_filenames(self):
-        for name in [".env.local", "src/settings.json.bak", "catalog.db-wal", "data/cookies.txt",
+        for name in [".env.local", "src/settings.json.bak", "catalog.db-wal", "data/cookies.txt", "proxy.dat",
                      "dev.pfx", ".work/checks/a.png", "channel/video.info.json"]:
             self.assertRegex(name, PRIVATE_FILE)
         self.assertNotRegex("src/Preferences.cs", PRIVATE_FILE)

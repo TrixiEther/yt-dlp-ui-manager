@@ -24,9 +24,24 @@ internal static class Failures
         _ => Problem.Other
     };
 
-    public static Problem Classify(string reason)
+    public static Problem Classify(string reason, bool usingProxy = false)
     {
         bool Has(params string[] variants) => variants.Any(s => reason.Contains(s, StringComparison.OrdinalIgnoreCase));
+        if (usingProxy)
+        {
+            if (Has("HTTP Error 407", "407 Proxy", "Proxy Authentication", "SOCKS5 authentication",
+                "authentication methods were rejected", "invalid password", "SOCKS5 auth"))
+                return Problem.ProxyAuth;
+            if (Has("ProxyError", "proxy error", "proxy connection", "tunnel connection failed",
+                "SOCKS server failure", "Socks5Error", "cannot connect to proxy"))
+                return Problem.ProxyConnection;
+            return Classify(reason) switch
+            {
+                Problem.Connection or Problem.Timeout or Problem.Dns => Problem.ProxyConnection,
+                Problem.Other => Problem.ProxyRequest,
+                var other => other
+            };
+        }
         if (Has("HTTP Error 429", "Too Many Requests", "rate limited")) return Problem.RateLimit;
         if (Has("HTTP Error 401", "HTTP Error 403", "Sign in", "Private video", "members-only")) return Problem.Access;
         if (Has("certificate verify failed", "CERTIFICATE_VERIFY_FAILED", "certificate has expired")) return Problem.Certificate;
@@ -44,6 +59,10 @@ internal static class Failures
     public static bool Temporary(Problem p) => p is Problem.Connection or Problem.Dns or Problem.Timeout or Problem.Service;
     public static string Describe(Problem p) => p switch
     {
+        Problem.ProxySettings => "Не удалось прочитать параметры прокси. Откройте настройки и сохраните их заново.",
+        Problem.ProxyAuth => "Прокси отклонил авторизацию. Проверьте логин и пароль и повторите попытку.",
+        Problem.ProxyConnection => "Нет соединения через прокси. Проверьте тип, адрес, порт и данные входа и повторите попытку.",
+        Problem.ProxyRequest => "Запрос через прокси не выполнен. Проверьте настройки подключения и доступность видео.",
         Problem.Dns => "Не удалось определить адрес сервера. Проверьте подключение и DNS.",
         Problem.Timeout => "Сервер не ответил вовремя. Проверьте подключение.",
         Problem.Connection => "Соединение прервано. Проверьте доступ в интернет.",

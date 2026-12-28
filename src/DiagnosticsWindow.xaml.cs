@@ -10,13 +10,17 @@ public partial class DiagnosticsWindow : Window
     readonly DiagnosticLog log;
     readonly StartupShortcut shortcut;
     readonly string engine;
+    readonly ProxyStore proxies;
+    readonly Appearance appearance;
     List<LogEntry> shown = [];
 
-    internal DiagnosticsWindow(DiagnosticLog log, StartupShortcut shortcut, string engine, Appearance theme)
+    internal DiagnosticsWindow(DiagnosticLog log, StartupShortcut shortcut, string engine, Appearance theme, ProxyStore proxies)
     {
         this.log = log;
         this.shortcut = shortcut;
         this.engine = engine;
+        this.proxies = proxies;
+        appearance = theme;
         InitializeComponent();
         new WindowTheme(this).Apply(theme);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
@@ -63,6 +67,13 @@ public partial class DiagnosticsWindow : Window
 
     void Refresh()
     {
+        ProxyStatus.Text = proxies.Saved switch
+        {
+            null => "Ошибка настроек · запросы заблокированы",
+            { Enabled: true } p => $"{p.Protocol}  ·  {p.Host}  ·  {p.Port}",
+            _ => "Выключен"
+        };
+        ProxyStatus.SetResourceReference(TextBlock.ForegroundProperty, proxies.Saved == null ? "Error" : "Muted");
         Dependencies.Children.Clear();
         Dependency(engine, engine.StartsWith("yt-dlp  ", StringComparison.Ordinal));
         foreach (var name in new[] { "FFmpeg", "FFprobe", "Deno" })
@@ -77,6 +88,12 @@ public partial class DiagnosticsWindow : Window
     }
 
     void Refresh_Click(object sender, RoutedEventArgs e) => Refresh();
+
+    void Proxy_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ProxyWindow(proxies, appearance) { Owner = this };
+        if (dialog.ShowDialog() == true) Refresh();
+    }
 
     internal void ExportTo(string path) => File.WriteAllLines(path, shown.Select(entry => entry.Line()).Prepend(VersionText.Text));
 

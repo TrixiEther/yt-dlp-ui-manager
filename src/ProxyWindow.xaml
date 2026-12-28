@@ -1,0 +1,105 @@
+<Window x:Class="YtDlpManager.ProxyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Настройки прокси" Icon="App.ico" Width="568" MinWidth="430" SizeToContent="Height"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="14"
+        TextOptions.TextFormattingMode="Display" UseLayoutRounding="True"
+        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}">
+    <Border Padding="24,18,24,20" Background="{DynamicResource Canvas}">
+        <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+                <Button x:Name="Reset" DockPanel.Dock="Right" Content="Сбросить" Style="{StaticResource Quiet}"
+                        ToolTip="Очистить поля. Подтвердите удаление настроек кнопкой «Сохранить»."
+                        Padding="10,0" Height="32" Click="Reset_Click" />
+                <TextBlock Text="Прокси" FontSize="23" FontWeight="SemiBold" />
+            </DockPanel>
+            <Grid DockPanel.Dock="Bottom" Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="Test" Content="Проверить" Click="Test_Click" Height="36" Padding="12,0"
+                        ToolTip="Проверить доступ к YouTube через указанный прокси без сохранения" />
+                <Button Grid.Column="2" Content="Отмена" Height="36" IsCancel="True" Margin="0,0,8,0" Padding="12,0" />
+                <Button x:Name="SaveProxy" Grid.Column="3" Content="Сохранить" Height="36" Padding="14,0"
+                        IsDefault="True" Style="{StaticResource PrimaryButton}" Click="Save_Click" />
+            </Grid>
+            <TextBlock x:Name="Notice" DockPanel.Dock="Bottom" Style="{StaticResource Small}" TextWrapping="Wrap"
+                       MinHeight="38" Margin="0,14,0,0" AutomationProperties.LiveSetting="Polite" />
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="Editor">
+                    <CheckBox x:Name="UseProxy" Content="Использовать прокси" FontWeight="SemiBold" />
+                    <TextBlock Text="Для загрузок, обновления каналов и плейлистов, аватаров и обложек."
+                               TextWrapping="Wrap" Style="{StaticResource Small}" Margin="26,5,0,17" />
+                    <StackPanel x:Name="Connection" IsEnabled="{Binding IsChecked, ElementName=UseProxy}">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Style.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".62" /></Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="112"/><ColumnDefinition/><ColumnDefinition Width="88"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Тип" Style="{StaticResource Small}" Margin="0,0,0,6" />
+                                <ComboBox x:Name="Kind" Height="40" AutomationProperties.Name="Тип прокси">
+                                    <ComboBoxItem Content="HTTP" /><ComboBoxItem Content="SOCKS5" />
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Margin="12,0">
+                                <TextBlock Text="Адрес сервера" Style="{StaticResource Small}" Margin="0,0,0,6" />
+                                <TextBox x:Name="Host" Tag="Имя или IP-адрес" AutomationProperties.Name="Адрес сервера" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Порт" Style="{StaticResource Small}" Margin="0,0,0,6" />
+                                <TextBox x:Name="Port" AutomationProperties.Name="Порт" />
+                            </StackPanel>
+                        </Grid>
+                        <Border Margin="0,20,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,16,0,0">
+                            <StackPanel>
+                                <CheckBox x:Name="Authenticate" Content="Нужны логин и пароль" FontWeight="SemiBold"/>
+                                <Grid x:Name="Credentials" Margin="0,14,0,0">
+                                    <Grid.Style>
+                                        <Style TargetType="Grid">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsChecked, ElementName=Authenticate}" Value="False">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Grid.Style>
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,6,0">
+                                        <TextBlock Text="Логин" Style="{StaticResource Small}" Margin="0,0,0,6" />
+                                        <TextBox x:Name="Login" AutomationProperties.Name="Логин прокси" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                        <TextBlock x:Name="PasswordLabel" Text="Пароль" Style="{StaticResource Small}" Margin="0,0,0,6" />
+                                        <PasswordBox x:Name="Secret" Height="40" Padding="11,0" AutomationProperties.Name="Пароль прокси"
+                                                     CaretBrush="{DynamicResource Ink}" Foreground="{DynamicResource Ink}">
+                                            <PasswordBox.Template>
+                                                <ControlTemplate TargetType="PasswordBox">
+                                                    <Border x:Name="Surface" BorderBrush="{DynamicResource Border}" Background="{DynamicResource Input}"
+                                                            BorderThickness="1" CornerRadius="8">
+                                                        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                                            <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Ink}" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </PasswordBox.Template>
+                                        </PasswordBox>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

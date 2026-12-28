@@ -16,6 +16,7 @@ public partial class MainWindow : Window
     readonly ObservableCollection<Channel> channels = [];
     readonly ObservableCollection<Video> videos = [];
     readonly Thumbnails thumbnails;
+    readonly ProxyStore proxies;
     readonly DiagnosticLog log;
     CancellationTokenSource? filtering;
     int catalogTotal;
@@ -48,7 +49,8 @@ public partial class MainWindow : Window
         var directory = Path.GetDirectoryName(settingsFile)!;
         log = new DiagnosticLog(Path.Combine(directory, "logs"));
         log.Write(Area.App, Activity.Open);
-        thumbnails = new Thumbnails(Path.Combine(directory, "images"));
+        proxies = new ProxyStore(directory);
+        thumbnails = new Thumbnails(Path.Combine(directory, "images"), proxies);
         InitializeComponent();
         if (startInTray && enableTray)
         {
@@ -145,7 +147,7 @@ public partial class MainWindow : Window
 
         await RunAsync("Проверка yt-dlp…", async token =>
         {
-            var client = new YtDlp { Log = log };
+            var client = new YtDlp { Log = log, Proxies = proxies };
             var version = await client.VersionAsync(token);
             engine = client;
             log.Write(Area.Engine, Activity.Ready);
@@ -180,6 +182,12 @@ public partial class MainWindow : Window
             StartDownloads();
             StartCollection();
             StartTracking();
+            if (proxies.Saved == null)
+            {
+                log.Write(Area.Engine, Activity.Fail, Problem.ProxySettings);
+                SetStatus(Failures.Describe(Problem.ProxySettings), true);
+                RevealStartup();
+            }
             if (pendingTrayStart)
             {
                 if (tray != null && engine != null) Hide();
@@ -232,6 +240,7 @@ public partial class MainWindow : Window
         tray?.Dispose();
         tray = null;
         queue?.Dispose();
+        thumbnails.Dispose();
         closed = true;
         filtering?.Cancel();
         log.Write(Area.App, Activity.Close);

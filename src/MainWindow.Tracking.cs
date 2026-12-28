@@ -279,7 +279,7 @@ public partial class MainWindow
 
     void ShowDiagnostics()
     {
-        var window = new DiagnosticsWindow(log, shortcut, EngineLabel.Text, theme.Choice) { Owner = this };
+        var window = new DiagnosticsWindow(log, shortcut, EngineLabel.Text, theme.Choice, proxies) { Owner = this };
         if (window.ShowDialog() == true) ExitFromTray();
     }
 

@@ -7,7 +7,8 @@ namespace YtDlpManager;
 
 internal enum Area { App, Catalog, Monitor, Queue, Engine, Startup, Storage, Automation }
 internal enum Activity { Open, Ready, Start, Complete, Cancel, Retry, Fail, Close, Enabled, Disabled, Recover }
-internal enum Problem { None, Dns, Timeout, Connection, RateLimit, Service, Access, Certificate, Format, Incomplete, Disk, Database, Missing, Other }
+internal enum Problem { None, Dns, Timeout, Connection, RateLimit, Service, Access, Certificate, Format, Incomplete, Disk, Database, Missing, Other,
+    ProxySettings, ProxyAuth, ProxyConnection, ProxyRequest }
 
 // A closed set of fields keeps command lines, titles, user paths and raw errors out of the log and exports.
 internal sealed record LogEntry(DateTimeOffset At, Area Area, Activity Action, Problem Issue, long? Number)

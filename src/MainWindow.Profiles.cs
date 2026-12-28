@@ -74,7 +74,7 @@ public partial class MainWindow
                 }
                 catch (ArgumentException ex) { note = ex.Message; }
             }
-            var editor = new ProfileWindow(store, Scope, profile, preview, note, theme.Choice) { Owner = this };
+            var editor = new ProfileWindow(store, Scope, profile, preview, note, theme.Choice, proxies.Saved?.Enabled != false) { Owner = this };
             if (editor.ShowDialog() != true) return;
             LoadProfiles(editor.Once);
             SetStatus(editor.Once != null ? "Разовые настройки действуют до добавления в очередь или смены списка."

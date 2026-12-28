@@ -24,7 +24,7 @@ RULES = {
 PATTERNS = [(name, re.compile(regex, re.I)) for name, regex in RULES.items()]
 PRIVATE_FILE = re.compile(
     r"(?:^|/)(?:\.work|artifacts|bin|obj|before-msi-[^/]+)(?:/|$)|"
-    r"(?:^|/)(?:\.env(?:\..*)?|settings\.json.*|events\.jsonl.*|cookies.*\.txt|id_rsa|id_ed25519)$|"
+    r"(?:^|/)(?:\.env(?:\..*)?|settings\.json.*|proxy\.dat.*|events\.jsonl.*|cookies.*\.txt|id_rsa|id_ed25519)$|"
     r"\.(?:db(?:-wal|-shm|-journal)?|sqlite3?|pfx|p12|pem|key|log|info\.json|msi|pdb|exe|user|suo)$", re.I)
 
 

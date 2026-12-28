@@ -7,14 +7,35 @@ using System.Windows.Media.Imaging;
 
 namespace YtDlpManager;
 
-internal sealed class Thumbnails(string directory)
+internal sealed class Thumbnails(string directory, ProxyStore proxies) : IDisposable
 {
-    static readonly HttpClient Client = new(new HttpClientHandler
+    readonly object gate = new();
+    HttpClient? client;
+    ProxySettings? active;
+    bool disposed;
+
+    HttpClient Client()
     {
-        MaxConnectionsPerServer = 4,
-        AllowAutoRedirect = false,
-        UseCookies = false
-    }) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 3_000_000 };
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var settings = proxies.Current;
+            if (client != null && ReferenceEquals(active, settings)) return client;
+            client?.Dispose();
+            client = settings.CreateClient();
+            active = settings;
+            return client;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            disposed = true;
+            client?.Dispose();
+        }
+    }
 
     readonly Dictionary<string, Task<BitmapSource?>> images = [];
     readonly SemaphoreSlim slots = new(4);
@@ -70,7 +91,7 @@ internal sealed class Thumbnails(string directory)
                 try { return Decode(await File.ReadAllBytesAsync(file).ConfigureAwait(false), width); }
                 catch (Exception) { /* Refetch an incomplete or damaged image. */ }
             }
-            var bytes = await Client.GetByteArrayAsync(uri).ConfigureAwait(false);
+            var bytes = await Client().GetByteArrayAsync(uri).ConfigureAwait(false);
             var image = Decode(bytes, width);
             try
             {

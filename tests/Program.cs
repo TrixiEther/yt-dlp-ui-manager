@@ -76,6 +76,8 @@ static class Program
         TrackingChecks.Run(root).GetAwaiter().GetResult();
         AutomationChecks.Run(root).GetAwaiter().GetResult();
         ReleaseChecks.Run(root).GetAwaiter().GetResult();
+        ProxyChecks.Run(root);
+        if (args.Contains("--proxy-loopback")) ProxyChecks.Loopback(root).GetAwaiter().GetResult();
         if (args.Contains("--large")) ReleaseChecks.Large(root);
         if (!args.Contains("--live") && !args.Contains("--catalog") && !args.Contains("--themes") && !args.Contains("--offline")) return 0;
 
@@ -571,6 +573,7 @@ static class Program
             try
             {
                 Snapshot(panel, root, "diagnostics");
+                CheckProxyWindow(panel, directory, root);
                 Check(panel.RunAtLogin.IsChecked == false && !startup.Exists, "Autostart defaults off");
                 panel.RunAtLogin.IsChecked = true;
                 Click(panel.RunAtLogin);
@@ -736,6 +739,54 @@ static class Program
             "Global preview includes other channels and allows cancellation");
         global.Close();
         Check(db.Jobs().Count == 8, "Closing a preview without confirmation preserves history");
+    }
+
+    static void CheckProxyWindow(DiagnosticsWindow panel, string directory, string root)
+    {
+        void Open(Action<ProxyWindow> test)
+        {
+            var edit = panel.Dispatcher.InvokeAsync(() =>
+            {
+                var window = panel.OwnedWindows.OfType<ProxyWindow>().Single();
+                try { test(window); }
+                finally { if (window.IsVisible) window.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Click(panel.ProxyButton);
+            edit.Task.GetAwaiter().GetResult();
+        }
+        Open(dialog =>
+        {
+            Check(dialog.UseProxy.IsChecked == false && !dialog.Test.IsEnabled, "WPF proxy defaults off");
+            dialog.UseProxy.IsChecked = true;
+            Click(dialog.UseProxy);
+            dialog.Kind.SelectedIndex = 1;
+            dialog.Host.Text = "localhost";
+            dialog.Port.Text = "65536";
+            Click(dialog.SaveProxy);
+            Check(dialog.IsVisible && dialog.Notice.Text.Contains("65535"), "WPF rejects invalid proxy port");
+            dialog.Port.Text = "1080";
+            dialog.Authenticate.IsChecked = true;
+            Click(dialog.Authenticate);
+            dialog.Login.Text = "example";
+            dialog.Secret.Password = Guid.NewGuid().ToString("N");
+            Check(dialog.Test.IsEnabled && dialog.Credentials.IsVisible, "WPF can edit proxy credentials");
+            Snapshot(dialog, root, "proxy");
+            Click(dialog.SaveProxy);
+        });
+        var stored = new ProxyStore(directory).Current;
+        Check(stored.Enabled && stored.Kind == ProxyKind.Socks5 && panel.ProxyStatus.Text.Contains("SOCKS5"),
+            "WPF applied and persisted the selected proxy");
+        Open(dialog =>
+        {
+            Check(dialog.Secret.Password.Length == 0 && dialog.Authenticate.IsChecked == true,
+                "WPF never fills saved password into editor");
+            dialog.Kind.SelectedIndex = 0;
+            Click(dialog.SaveProxy);
+            Check(dialog.IsVisible && dialog.Notice.Text.Contains("пароль"), "No secret reuse across endpoints");
+        });
+        Check(new ProxyStore(directory).Current == stored, "Cancelling proxy changes leaves the prior state");
+        Open(dialog => { Click(dialog.Reset); Click(dialog.SaveProxy); });
+        Check(new ProxyStore(directory).Current == ProxySettings.Off, "Reset clears stored credentials");
     }
 
     static void EditProfile(MainWindow owner, Action<ProfileWindow> action)
