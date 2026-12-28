@@ -12,6 +12,9 @@ using Page = YtDlpManager.Page;
 
 static class Program
 {
+    [DllImport("kernel32.dll")]
+    static extern uint GetACP();
+
     static void Check(bool success, string description)
     {
         if (!success) throw new Exception(description);
@@ -465,7 +468,9 @@ static class Program
             if (updated && watch.Playlist != null) items.AddRange([first, second]);
             return Task.FromResult(new ScanResult(items, true));
         }
-        var startup = new StartupShortcut(Path.Combine(directory, "Тест ярлыка"), Path.Combine(AppContext.BaseDirectory, "PrototypeChecks.exe"));
+        // Use the system ANSI code page for the WScript.Shell shortcut fixture.
+        string shortcutTestFolder = GetACP() is 1251 or 65001 ? "Тест ярлыка" : "Startup";
+        var startup = new StartupShortcut(Path.Combine(directory, shortcutTestFolder), Path.Combine(AppContext.BaseDirectory, "PrototypeChecks.exe"));
         var ui = new MainWindow(prefs, enableTray: true, scanSource: Response, startInTray: true, shortcut: startup)
             { ShowInTaskbar = false, ShowActivated = false, Opacity = 0 };
         ui.Show();
