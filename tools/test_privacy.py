@@ -1,9 +1,26 @@
 import unittest
+from unittest.mock import mock_open, patch
 
-from privacy import PRIVATE_FILE, decode, findings
+from privacy import PRIVATE_FILE, decode, findings, github_test_merge
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_only_exact_synthetic_pr_merge(self):
+        event = '{"number":5,"pull_request":{"base":{"sha":"base"},"head":{"sha":"tip"}}}'
+        env = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request",
+                   GITHUB_EVENT_PATH="event.json", GITHUB_SHA="merge", GITHUB_REF="refs/pull/5/merge")
+        with patch.dict("os.environ", env), patch("builtins.open", mock_open(read_data=event)), \
+                patch("privacy.git", return_value=b"merge base tip\n") as git:
+            self.assertEqual(github_test_merge(), b"merge")
+            for value in (b"merge base other", b"merge other tip", b"tip base", b"other base tip"):
+                git.return_value = value
+                self.assertIsNone(github_test_merge())
+            git.return_value = b"merge base tip"
+            for change in (dict(GITHUB_REF="refs/heads/master"), dict(GITHUB_EVENT_NAME="push"),
+                           dict(GITHUB_ACTIONS="false")):
+                with patch.dict("os.environ", change):
+                    self.assertIsNone(github_test_merge())
+
     def test_findings(self):
         for example in [
             "D:" + r"\Videos\clip", "C:" + r"\\Users\\someone", "/home" + "/user/work",

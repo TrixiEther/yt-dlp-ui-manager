@@ -1,5 +1,7 @@
 """Check staged content or the reachable history. Report locations, never matched text."""
 import argparse
+import json
+import os
 import re
 import struct
 import subprocess
@@ -30,6 +32,22 @@ PRIVATE_FILE = re.compile(
 
 def git(*args):
     return subprocess.check_output(["git", *args])
+
+
+def github_test_merge():
+    """Identify only the temporary merge of the two exact commits from the PR event."""
+    env = os.environ
+    if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "pull_request":
+        return None
+    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+        event = json.load(stream)
+    if env.get("GITHUB_REF") != f"refs/pull/{event['number']}/merge":
+        return None
+    pr = event["pull_request"]
+    expected = [env["GITHUB_SHA"], pr["base"]["sha"], pr["head"]["sha"]]
+    if git("rev-list", "--parents", "-1", "HEAD").decode().split() == expected:
+        return expected[0].encode("ascii")
+    return None
 
 
 def findings(text):
@@ -91,13 +109,18 @@ def check(history):
     failures, seen = set(), set()
     if history:
         # Inspect the owner's time zone without displaying personal Git metadata.
-        rows = git("log", "--reverse", "--format=%h%x00%an%x00%ai%x00%cn%x00%ci", "HEAD").splitlines()
+        merge = github_test_merge()
+        rows = git("log", "--reverse", "--format=%H%x00%an%x00%ai%x00%cn%x00%ci", "HEAD").splitlines()
         owner = rows[0].split(b"\0")[1].lower()
         for row in rows:
             sha, author, authored, committer, committed = row.split(b"\0")
             for name, date in ((author, authored), (committer, committed)):
                 if name.lower() == owner and not date.endswith(b"+0000"):
-                    failures.add(f"{sha.decode()} non-UTC project owner timestamp")
+                    if sha == merge and committer == b"GitHub":
+                        print("::warning::GitHub generated a temporary PR merge with a non-UTC timestamp. "
+                              "Both branch histories remain subject to the UTC check.")
+                    else:
+                        failures.add(f"{sha[:10].decode()} non-UTC project owner timestamp")
     for label, path, oid, message in entries(history):
         blocked = PRIVATE_FILE.search(path) or next(findings(path), None)
         if blocked:
