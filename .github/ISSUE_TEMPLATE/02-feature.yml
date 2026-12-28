@@ -1,0 +1,37 @@
+name: Предложение
+description: Новая функция или улучшение существующего сценария.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Это публичное обращение.** Уберите имена, личные пути, закрытые ссылки, cookies, токены и пароли.
+        Проверьте вложения и скриншоты. Не публикуйте базу, настройки или полный журнал.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу вы решаете
+      description: Опишите, что приходится делать сейчас и в чём неудобство.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Как это могло бы работать
+      description: Что вы хотите видеть в приложении и какой результат ожидаете?
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Альтернативы и примеры
+      description: Какие обходные решения уже пробовали? Приведите обезличенный пример.
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Перед отправкой
+      options:
+        - label: Я проверил текст и вложения и удалил личные данные и секреты.
+          required: true

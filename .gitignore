@@ -24,3 +24,5 @@ events.jsonl*
 cookies*.txt
 *.info.json
 before-msi-*/
+__pycache__/
+*.pyc
