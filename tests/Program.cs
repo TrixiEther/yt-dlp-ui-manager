@@ -11,7 +11,7 @@ using System.Windows.Threading;
 using YtDlpManager;
 using Page = YtDlpManager.Page;
 
-static class Program
+static partial class Program
 {
     [DllImport("kernel32.dll")]
     static extern uint GetACP();
@@ -33,6 +33,7 @@ static class Program
     public static int Main(string[] args)
     {
         LinkChecks.Run();
+        CheckSingleMetadata();
         const string url = "https://www.youtube.com/@jawed/videos";
         Check(YouTube.ChannelUrl(" @jawed ") == url, "Handle");
         Check(YouTube.ChannelUrl("m.youtube.com/@jawed/playlists?si=abc") == url, "Tab / mobile URL");
@@ -106,6 +107,7 @@ static class Program
                 if (args.Contains("--offline"))
                 {
                     await CheckLinkInput(root, page);
+                    if (args.Contains("--video-fixture")) await CheckSingleDownloads(root);
                     await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");
                     new Preferences([page.Channel], page.Channel.Id, folder, Appearance.Dark).Save(legacyFile);
@@ -729,12 +731,13 @@ static class Program
             ui.Width = ui.MinWidth;
             ui.Height = ui.MinHeight;
             ui.DarkChoice.IsChecked = true;
-            Paste("m.youtube.com/shorts/0123456789A?si=ignore");
+            Paste("m.youtube.com/shorts/abcdefghijk?si=ignore");
             Check(ui.LinkHint.Text.Contains("Shorts") && ui.AddButton.IsEnabled, "Shorts hint before submit");
             KeyInField(Key.Enter);
-            Check(field.Text == "https://www.youtube.com/watch?v=0123456789A" && ui.LinkHint.Text.Contains("нет в каталоге")
-                  && ui.ChannelTitle.Text == playlist.Title, "Unknown video leaves the current selection intact");
-            Snapshot(ui, root, "link-missing");
+            while (ui.Videos.SelectedItem is not Video clip || clip.Id != video.Id || !ui.DownloadButton.IsEnabled)
+                await Task.Delay(30, timeout.Token);
+            Check(field.Text == "" && ui.SearchBox.Text == video.Id && ui.Videos.Items.Count == 1,
+                  "Shorts and watch links open the same local video");
             Paste(mixed);
             Snapshot(ui, root, "link-choice-small");
             Check(ui.LinkChoices.ActualWidth > 0 && field.ActualWidth > 180 &&
@@ -757,6 +760,7 @@ static class Program
             Click(ui.WholePlaylist);
             Check(field.Text == "https://www.youtube.com/playlist?list=PLmissing" && ui.LinkHint.Text.Contains("нет в каталоге")
                   && ui.ChannelTitle.Text == "Обзор", "Missing playlist keeps just the chosen canonical URL");
+            Snapshot(ui, root, "link-missing");
             Check(db.Jobs().Count == 0 && db.Watches().Count == 0 && db.Channels().Count == 1, "Link navigation is read-only");
         }
         finally { ui.Close(); }

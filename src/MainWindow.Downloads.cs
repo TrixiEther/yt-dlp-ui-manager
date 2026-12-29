@@ -205,7 +205,7 @@ public partial class MainWindow
         AllVideosButton.SetResourceReference(BackgroundProperty, SelectedChannel == null && !showingNews ? "Soft" : "Sidebar");
     }
 
-    void ShowDownloads(bool history)
+    void ShowDownloads(bool history, long? jobId = null)
     {
         Subscriptions.Visibility = Visibility.Collapsed;
         NewsButton.SetResourceReference(BackgroundProperty, "Sidebar");
@@ -213,7 +213,7 @@ public partial class MainWindow
         Transfers.Visibility = Visibility.Visible;
         DownloadsButton.SetResourceReference(BackgroundProperty, "Soft");
         AllVideosButton.SetResourceReference(BackgroundProperty, "Sidebar");
-        Transfers.Select(history);
+        Transfers.Select(history, jobId);
         NotifyDownloads(queue == null ? "Обработчик очереди недоступен."
             : queue.Paused ? "Очередь на паузе. Нажмите «Продолжить»."
             : jobs.Any(j => j.Active && j.Schedule != null) ? "Сначала идут ручные загрузки. Автоматические стартуют по местному времени при достаточном месте на диске."
