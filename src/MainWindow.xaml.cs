@@ -256,7 +256,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { log.Error(Area.Storage, ex); SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
     }
 
-    void SelectChannel(Channel? channel, bool feed = false)
+    void SelectChannel(Channel? channel, bool feed = false, string? videoId = null, Playlist? playlist = null)
     {
         showingNews = feed;
         ShowLibrary();
@@ -272,10 +272,10 @@ public partial class MainWindow : Window
         UnreadOnly.Visibility = ReadAll.Visibility = CheckFeed.Visibility = SubscriptionsButton.Visibility =
             feed ? Visibility.Visible : Visibility.Collapsed;
         ChannelTabs.Visibility = channel == null ? Visibility.Collapsed : Visibility.Visible;
-        ShowSection(false);
+        ShowSection(playlist != null, playlist, videoId);
     }
 
-    void ShowSection(bool playlists, Playlist? playlist = null)
+    void ShowSection(bool playlists, Playlist? playlist = null, string? videoId = null)
     {
         listingPlaylists = playlists && playlist == null;
         currentPlaylist = playlist;
@@ -285,7 +285,8 @@ public partial class MainWindow : Window
         PlaylistBack.Visibility = playlist != null ? Visibility.Visible : Visibility.Collapsed;
         ChannelTitle.Text = showingNews ? "Новые видео" : playlist?.Title ?? SelectedChannel?.Name ?? "Все видео";
         SearchBox.Tag = listingPlaylists ? "Поиск плейлистов" : "Поиск по названию или автору";
-        SearchBox.Clear();
+        SearchBox.Text = videoId ?? "";
+        exactVideoSearch = videoId != null;
         searchDelay.Stop();
         limit = YouTube.PageSize;
         UpdateCollectionBar();
@@ -344,10 +345,11 @@ public partial class MainWindow : Window
             {
                 string? playlist = currentPlaylist?.Id;
                 bool feed = showingNews, unread = UnreadOnly.IsChecked == true, hide = HideSaved.IsChecked == true;
+                bool exactId = exactVideoSearch;
                 int offset = more ? oldCount : 0, page = limit - offset;
                 int? cached = more ? catalogTotal : null;
                 VideoResults Read() => store.Search(channel?.Id, playlist, query, page, feed, unread, hide,
-                    offset, cached, request.Token);
+                    offset, cached, request.Token, exactId);
                 VideoResults results;
                 if (query.Length > 0 || hide)
                 {
@@ -399,6 +401,7 @@ public partial class MainWindow : Window
 
     void Search_Changed(object sender, TextChangedEventArgs e)
     {
+        exactVideoSearch = false;
         if (!storageReady) return;
         filtering?.Cancel();
         limit = YouTube.PageSize;
@@ -438,7 +441,8 @@ public partial class MainWindow : Window
     void UpdateControls()
     {
         bool ready = operation == null;
-        ChannelInput.IsEnabled = AddButton.IsEnabled = Channels.IsEnabled = Videos.IsEnabled = ready;
+        ChannelInput.IsEnabled = LinkChoices.IsEnabled = Channels.IsEnabled = Videos.IsEnabled = ready;
+        AddButton.IsEnabled = ready && inputLink != null;
         ProfileBar.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
         MoreButton.IsEnabled = ready && filtering == null && !searchDelay.IsEnabled;
         AllVideosButton.IsEnabled = ready && channels.Count > 0;
@@ -478,15 +482,6 @@ public partial class MainWindow : Window
             UpdateControls();
             if (closeAfterCancel) _ = Dispatcher.InvokeAsync(Close);
         }
-    }
-
-    async void Add_Click(object sender, RoutedEventArgs e) => await LoadChannelAsync(ChannelInput.Text, true);
-
-    async void ChannelInput_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        e.Handled = true;
-        await LoadChannelAsync(ChannelInput.Text, true);
     }
 
     void Channels_SelectionChanged(object sender, SelectionChangedEventArgs e)

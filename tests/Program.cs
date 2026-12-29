@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -31,6 +32,7 @@ static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        LinkChecks.Run();
         const string url = "https://www.youtube.com/@jawed/videos";
         Check(YouTube.ChannelUrl(" @jawed ") == url, "Handle");
         Check(YouTube.ChannelUrl("m.youtube.com/@jawed/playlists?si=abc") == url, "Tab / mobile URL");
@@ -103,6 +105,7 @@ static class Program
                 Snapshot(window, root, "start");
                 if (args.Contains("--offline"))
                 {
+                    await CheckLinkInput(root, page);
                     await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");
                     new Preferences([page.Channel], page.Channel.Id, folder, Appearance.Dark).Save(legacyFile);
@@ -657,6 +660,108 @@ static class Program
 
     static void Click(System.Windows.Controls.Primitives.ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    static async Task CheckLinkInput(string root, Page page)
+    {
+        var directory = Path.Combine(root, "link-input");
+        var db = new CatalogStore(directory);
+        db.Initialize([page.Channel]);
+        var video = page.Videos[0];
+        var similar = video with { Id = video.Id.ToUpperInvariant(), Title = "Другой ролик " + video.Id };
+        var playlist = new Playlist("PLtest", "Лекции", null);
+        db.SavePage(page with { Videos = [similar, video] }, default);
+        db.SavePlaylists(page.Channel.Id, [playlist, new Playlist("PLempty", "Обзор", null)], default);
+        db.ReplaceVideos(page.Channel, playlist, [video], default);
+        var file = Path.Combine(directory, "settings.json");
+        new Preferences(null, page.Channel.Id, Path.Combine(Path.GetPathRoot(root)!, "Видео"), Appearance.Original).Save(file);
+        var ui = new MainWindow(file) { ShowActivated = false, Opacity = 0, ShowInTaskbar = false };
+        ui.Show();
+        await WaitForIdle(ui);
+        var field = ui.ChannelInput;
+        const string mixed = "https://youtu.be/abcdefghijk?list=PLtest&index=4&si=ignore";
+
+        void KeyInField(Key key)
+        {
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(field), 0, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            field.RaiseEvent(args);
+            if (!args.Handled) throw new Exception("Unhandled link input key " + key);
+        }
+
+        // Route the WPF paste event with a local data object, leaving the user's clipboard intact.
+        void Paste(string text)
+        {
+            var data = new DataObject(DataFormats.UnicodeText, text);
+            var paste = new DataObjectPastingEventArgs(data, false, DataFormats.UnicodeText);
+            field.SelectAll();
+            field.RaiseEvent(paste);
+            if (!paste.CommandCancelled) field.SelectedText = (string)paste.DataObject.GetData(paste.FormatToApply);
+        }
+
+        try
+        {
+            Check(!ui.AddButton.IsEnabled && !ui.ScanOnAdd.IsVisible, "Empty link input");
+            field.Text = "@example";
+            Check(ui.ScanOnAdd.IsVisible && ui.AddButton.IsEnabled && ui.AddLabel.Text == "Добавить канал", "Channel action");
+            ui.ScanOnAdd.IsChecked = true;
+            Paste("  " + mixed + "\r\n");
+            Check(field.Text == mixed && !ui.AddButton.IsVisible && ui.VideoOnly.IsVisible && ui.WholePlaylist.IsVisible &&
+                  !ui.ScanOnAdd.IsVisible && ui.ScanOnAdd.IsChecked == false, "Pasted mixed link offers two choices");
+            Snapshot(ui, root, "link-choice");
+            KeyInField(Key.Enter);
+            Check(field.Text == mixed && ui.Videos.Items.Count == 2 && ui.ChannelTitle.Text == page.Channel.Name &&
+                  db.Jobs().Count == 0, "Enter never selects a mixed link implicitly");
+            Click(ui.WholePlaylist);
+            Check(ui.ChannelTitle.Text == playlist.Title && ui.Videos.Items.Count == 1 && field.Text == "",
+                "Explicit list opens the saved playlist");
+            Paste(mixed);
+            Click(ui.VideoOnly);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (ui.Videos.SelectedItem is not Video selected || selected.Id != video.Id || !ui.DownloadButton.IsEnabled)
+                await Task.Delay(30, timeout.Token);
+            Check(ui.Channels.SelectedItem == null && ui.Videos.Items.Count == 1 && ui.SearchBox.Text == video.Id,
+                "Only the requested case-sensitive video ID, even with a title match");
+            ui.SearchBox.Text = "Другой";
+            while ((ui.Videos.SelectedItem as Video)?.Id != similar.Id) await Task.Delay(30, timeout.Token);
+            Check(ui.Videos.Items.Count == 1, "Typing restores normal search");
+            Paste(playlist.Url);
+            KeyInField(Key.Enter);
+            Check(ui.ChannelTitle.Text == playlist.Title, "Keyboard opens playlist");
+            ui.Width = ui.MinWidth;
+            ui.Height = ui.MinHeight;
+            ui.DarkChoice.IsChecked = true;
+            Paste("m.youtube.com/shorts/0123456789A?si=ignore");
+            Check(ui.LinkHint.Text.Contains("Shorts") && ui.AddButton.IsEnabled, "Shorts hint before submit");
+            KeyInField(Key.Enter);
+            Check(field.Text == "https://www.youtube.com/watch?v=0123456789A" && ui.LinkHint.Text.Contains("нет в каталоге")
+                  && ui.ChannelTitle.Text == playlist.Title, "Unknown video leaves the current selection intact");
+            Snapshot(ui, root, "link-missing");
+            Paste(mixed);
+            Snapshot(ui, root, "link-choice-small");
+            Check(ui.LinkChoices.ActualWidth > 0 && field.ActualWidth > 180 &&
+                  ui.WholePlaylist.TranslatePoint(new Point(ui.WholePlaylist.ActualWidth, 0), ui).X <= ui.ActualWidth,
+                  "Both link actions fit the smallest window");
+            KeyInField(Key.Escape);
+            Check(field.Text == "" && !ui.LinkChoices.IsVisible, "Escape clears the choice");
+            field.Text = "@example";
+            Paste(video.Url + "\n" + playlist.Url);
+            Check(!ui.AddButton.IsEnabled && !ui.ScanOnAdd.IsVisible && !ui.LinkChoices.IsVisible && ui.LinkHint.IsVisible
+                  && field.Text.Contains(video.Url) && field.Text.Contains(playlist.Url), "No silent first-line paste or stale channel");
+            Paste("https://youtube.com.example.org/@test");
+            KeyInField(Key.Enter);
+            Check(!ui.AddButton.IsEnabled && ui.LinkHint.IsVisible && ui.ChannelInput.IsEnabled, "Invalid link blocks submit");
+            Paste("m.youtube.com/playlist?list=PLempty&si=ignore");
+            Click(ui.AddButton);
+            Check(ui.ChannelTitle.Text == "Обзор" && ui.Status.Text.Contains("Обновить") && ui.Videos.Items.Count == 0,
+                  "Unopened playlist offers an explicit refresh");
+            Paste("youtu.be/0123456789A?list=PLmissing&index=22");
+            Click(ui.WholePlaylist);
+            Check(field.Text == "https://www.youtube.com/playlist?list=PLmissing" && ui.LinkHint.Text.Contains("нет в каталоге")
+                  && ui.ChannelTitle.Text == "Обзор", "Missing playlist keeps just the chosen canonical URL");
+            Check(db.Jobs().Count == 0 && db.Watches().Count == 0 && db.Channels().Count == 1, "Link navigation is read-only");
+        }
+        finally { ui.Close(); }
+    }
+
     static async Task CheckCollectionWindow(string root)
     {
         string path = Path.Combine(root, "folderUI"), media = Path.Combine(path, "Архив лекций");
@@ -818,7 +923,7 @@ static class Program
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         string previous = "";
-        while (!window.AddButton.IsEnabled)
+        while (!window.ChannelInput.IsEnabled)
         {
             if (previous != window.Status.Text) Console.WriteLine(previous = window.Status.Text);
             await Task.Delay(150, timeout.Token);

@@ -39,45 +39,19 @@ public sealed record Video(string Id, string Title, long? Seconds, string? Thumb
 
 public sealed record Page(Channel Channel, List<Video> Videos, bool HasMore);
 
-public static class YouTube
+public static partial class YouTube
 {
     public const int PageSize = 30;
-    static readonly Regex ChannelId = new(@"^UC[A-Za-z0-9_-]{22}$");
-    static readonly Regex VideoId = new(@"^[A-Za-z0-9_-]{11}$");
-    static readonly Regex Name = new(@"^[\p{L}\p{M}\p{N}_.\-·]+$");
-    static readonly Regex PlaylistId = new(@"^[A-Za-z0-9_-]{2,128}$");
+    static readonly Regex ChannelId = new(@"^UC[A-Za-z0-9_-]{22}\z");
+    static readonly Regex VideoId = new(@"^[A-Za-z0-9_-]{11}\z");
+    static readonly Regex Name = new(@"^[\p{L}\p{M}\p{N}_.\-·]+\z");
+    static readonly Regex PlaylistId = new(@"^[A-Za-z0-9_-]{2,128}\z");
 
     public static bool IsChannelId(string id) => ChannelId.IsMatch(id);
 
-    public static string ChannelUrl(string input)
-    {
-        var value = input.Trim();
-        if (value.StartsWith('@')) value = "https://www.youtube.com/" + value;
-        if (IsChannelId(value)) value = "https://www.youtube.com/channel/" + value;
-        if (!value.Contains("://")) value = "https://" + value;
-        const string hint = "Введите @имя канала или ссылку на его страницу на YouTube.";
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || uri.Scheme is not ("http" or "https")
-            || uri.Host is not ("www.youtube.com" or "youtube.com" or "m.youtube.com")
-            || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
-            throw new ArgumentException(hint);
-
-        var parts = uri.AbsolutePath.Trim('/').Split('/').Select(Uri.UnescapeDataString).ToArray();
-        bool handle = parts[0].StartsWith('@');
-        int length = handle ? 1 : 2;
-        if (parts.Length < length || parts.Length > length + 1
-            || (parts.Length > length && parts[^1] is not ("featured" or "videos" or "shorts"
-                or "streams" or "playlists" or "community" or "about" or "live" or "posts")))
-            throw new ArgumentException(hint);
-
-        var name = handle ? parts[0][1..] : parts[1];
-        if (!Name.IsMatch(name) || name is "." or ".." || (!handle && parts[0] is not ("user" or "c" or "channel"))
-            || (parts[0] == "channel" && !IsChannelId(name)))
-            throw new ArgumentException(hint);
-
-        var prefix = handle ? "@" : parts[0] + "/";
-        return "https://www.youtube.com/" + prefix + Uri.EscapeDataString(name) + "/videos";
-    }
+    public static string ChannelUrl(string input) =>
+        ParseLink(input) is { Kind: LinkKind.Channel } channel ? channel.Url :
+        throw new ArgumentException("Введите @имя канала или ссылку на его страницу на YouTube.");
 
     static string? Text(JsonElement element, string property) =>
         element.TryGetProperty(property, out var field) && field.ValueKind == JsonValueKind.String

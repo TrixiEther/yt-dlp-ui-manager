@@ -1,0 +1,133 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace YtDlpManager;
+
+public partial class MainWindow
+{
+    YouTubeLink? inputLink;
+    bool exactVideoSearch;
+
+    void LinkInput_Changed(object sender, TextChangedEventArgs e)
+    {
+        inputLink = YouTube.ParseLink(ChannelInput.Text);
+        bool channel = inputLink?.Kind == LinkKind.Channel;
+        bool choice = inputLink?.Playlist != null;
+        LinkChoices.Visibility = choice ? Visibility.Visible : Visibility.Collapsed;
+        AddButton.Visibility = choice ? Visibility.Collapsed : Visibility.Visible;
+        AddButton.IsEnabled = ChannelInput.IsEnabled && inputLink != null;
+        AddLabel.Text = channel ? "Добавить канал" : inputLink == null ? "Продолжить" : "Найти в каталоге";
+        AddSymbol.Text = channel ? "\uE710" : inputLink == null ? "\uE72A" : "\uE721";
+        ScanOnAdd.Visibility = channel ? Visibility.Visible : Visibility.Collapsed;
+        if (!channel) ScanOnAdd.IsChecked = false;
+
+        string hint = inputLink switch
+        {
+            null when string.IsNullOrWhiteSpace(ChannelInput.Text) => "",
+            null when ChannelInput.Text.Trim().Any(char.IsWhiteSpace) => "Введите одну ссылку или @имя без пробелов.",
+            null => "Проверьте ссылку YouTube или введите @имя канала.",
+            { Kind: LinkKind.Channel } => "",
+            { Playlist: not null } => "В ссылке есть видео и плейлист. Что найти в каталоге?",
+            { Kind: LinkKind.Playlist } => $"Плейлист  ·  {inputLink.Id}",
+            { Kind: LinkKind.Shorts } => $"Shorts  ·  {inputLink.Id}",
+            { Kind: LinkKind.Live } => $"Трансляция  ·  {inputLink.Id}",
+            _ => $"Видео  ·  {inputLink.Id}"
+        };
+        ShowLinkHint(hint, inputLink == null);
+    }
+
+    void ShowLinkHint(string text, bool error = false)
+    {
+        LinkHint.Text = text;
+        LinkHint.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        LinkHint.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Muted");
+    }
+
+    void LinkInput_Pasting(object sender, DataObjectPastingEventArgs e)
+    {
+        // Preserve the whole paste for editing. A single-line TextBox would otherwise
+        // accept just the first URL and leave a valid action for an incomplete input.
+        if (e.DataObject.GetData(DataFormats.UnicodeText) is not string text) return;
+        var trimmed = text.Trim().ReplaceLineEndings(" ");
+        if (trimmed != text)
+            e.DataObject = new DataObject(DataFormats.UnicodeText, trimmed);
+    }
+
+    async void LinkBar_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && e.IsRepeat) e.Handled = true;
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            ChannelInput.Clear();
+            ChannelInput.Focus();
+        }
+        else if (e.Key == Key.Enter && e.OriginalSource == ChannelInput)
+        {
+            e.Handled = true;
+            if (inputLink?.Playlist != null) VideoOnly.Focus();
+            else if (inputLink != null) await OpenLinkAsync(inputLink);
+        }
+    }
+
+    async void Add_Click(object sender, RoutedEventArgs e)
+    {
+        if (inputLink == null) return;
+        if (inputLink.Playlist is { } playlist)
+        {
+            if (sender == WholePlaylist) await OpenLinkAsync(playlist);
+            else if (sender == VideoOnly) await OpenLinkAsync(inputLink);
+        }
+        else if (sender == AddButton) await OpenLinkAsync(inputLink);
+    }
+
+    async Task OpenLinkAsync(YouTubeLink link)
+    {
+        if (operation != null || !storageReady) return;
+        if (link.Kind == LinkKind.Channel)
+        {
+            await LoadChannelAsync(link.Url, true);
+            return;
+        }
+
+        // A confirmed choice only navigates the local catalog. Never enqueue or subscribe here.
+        ChannelInput.Text = link.Url;
+        ChannelInput.SelectAll();
+        ChannelInput.Focus();
+        try
+        {
+            if (link.Kind == LinkKind.Playlist)
+            {
+                if (store.FindPlaylist(link.Id) is not { } found ||
+                    channels.FirstOrDefault(c => c.Id == found.ChannelId) is not { } channel)
+                {
+                    ShowLinkHint("Плейлиста пока нет в каталоге. Добавьте канал или обновите его плейлисты.");
+                    return;
+                }
+                HideSaved.IsChecked = false;
+                SelectChannel(channel, playlist: found.Playlist);
+                SetStatus(found.Playlist.Count == null
+                    ? "Чтобы получить видео этого плейлиста, нажмите «Обновить»."
+                    : "Плейлист открыт из локального каталога.");
+            }
+            else
+            {
+                if (!store.ContainsVideo(link.Id))
+                {
+                    ShowLinkHint("Видео пока нет в каталоге. Добавьте канал или обновите список видео.");
+                    return;
+                }
+                HideSaved.IsChecked = false;
+                SelectChannel(null, videoId: link.Id);
+                SetStatus("Видео найдено в локальном каталоге.");
+            }
+            ChannelInput.Clear();
+        }
+        catch (Exception ex)
+        {
+            log.Error(Area.Catalog, ex);
+            ShowLinkHint("Не удалось открыть локальный каталог. Повторите попытку.", true);
+        }
+    }
+}

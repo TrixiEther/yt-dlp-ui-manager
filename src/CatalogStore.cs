@@ -163,18 +163,39 @@ internal sealed partial class CatalogStore
             AND NOT EXISTS (SELECT 1 FROM News WHERE VideoId=Videos.Id)
             """);
 
+    public bool ContainsVideo(string id)
+    {
+        using var db = Open();
+        using var command = Command(db, "SELECT 1 FROM VideoLinks WHERE VideoId=$id LIMIT 1", ("$id", id));
+        return command.ExecuteScalar() != null;
+    }
+
+    const string PlaylistQuery = """
+        SELECT p.Id, p.Title, p.Thumbnail,
+            CASE WHEN p.Updated IS NOT NULL THEN
+                (SELECT COUNT(*) FROM VideoLinks WHERE ChannelId=p.ChannelId AND PlaylistId=p.Id) END,
+            p.ChannelId
+        FROM Playlists p
+        """;
+
+    static Playlist ReadPlaylist(SqliteDataReader r) =>
+        new(r.GetString(0), r.GetString(1), r[2] as string, r.IsDBNull(3) ? null : r.GetInt32(3));
+
+    public (string ChannelId, Playlist Playlist)? FindPlaylist(string id)
+    {
+        using var db = Open();
+        using var command = Command(db, PlaylistQuery + " WHERE p.Id=$id ORDER BY p.Updated DESC, p.ChannelId LIMIT 1", ("$id", id));
+        using var r = command.ExecuteReader();
+        return r.Read() ? (r.GetString(4), ReadPlaylist(r)) : null;
+    }
+
     public List<Playlist> Playlists(string channelId)
     {
         using var db = Open();
-        using var command = Command(db, """
-            SELECT p.Id, p.Title, p.Thumbnail,
-                CASE WHEN p.Updated IS NOT NULL THEN
-                   (SELECT COUNT(*) FROM VideoLinks WHERE ChannelId=p.ChannelId AND PlaylistId=p.Id) END
-            FROM Playlists p WHERE p.ChannelId=$id ORDER BY p.Position
-            """, ("$id", channelId));
+        using var command = Command(db, PlaylistQuery + " WHERE p.ChannelId=$id ORDER BY p.Position", ("$id", channelId));
         using var r = command.ExecuteReader();
         var result = new List<Playlist>();
-        while (r.Read()) result.Add(new(r.GetString(0), r.GetString(1), r[2] as string, r.IsDBNull(3) ? null : r.GetInt32(3)));
+        while (r.Read()) result.Add(ReadPlaylist(r));
         return result;
     }
 
@@ -295,7 +316,7 @@ internal sealed partial class CatalogStore
 
     public VideoResults Search(string? channelId, string? playlistId, string query, int limit,
         bool feed = false, bool unreadOnly = false, bool hideSaved = false, int offset = 0,
-        int? knownTotal = null, CancellationToken token = default)
+        int? knownTotal = null, CancellationToken token = default, bool exactId = false)
     {
         token.ThrowIfCancellationRequested();
         using var db = Open();
@@ -330,15 +351,23 @@ internal sealed partial class CatalogStore
         }
 
         if (hideSaved) from.Append(" AND NOT EXISTS(SELECT 1 FROM Downloads d WHERE d.VideoId=v.Id AND d.State='Completed')");
-        int i = 0;
-        foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
+        if (exactId)
         {
-            var parameter = "$word" + i++;
-            from.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
-            command.Parameters.AddWithValue(parameter, word);
+            from.Append(" AND v.Id=$videoId");
+            command.Parameters.AddWithValue("$videoId", query);
+        }
+        else
+        {
+            int i = 0;
+            foreach (var word in Normalize(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Distinct())
+            {
+                var parameter = "$word" + i++;
+                from.Append(" AND instr(v.SearchText,").Append(parameter).Append(")>0");
+                command.Parameters.AddWithValue(parameter, word);
+            }
         }
         // Count and return the page from one consistent snapshot, without sorting the entire catalog.
-        command.CommandText = i > 0 || hideSaved ? "SELECT COUNT(*)" + from : count;
+        command.CommandText = query.Length > 0 || exactId || hideSaved ? "SELECT COUNT(*)" + from : count;
         int total = knownTotal ?? Convert.ToInt32(command.ExecuteScalar());
         token.ThrowIfCancellationRequested();
         var order = feed ? "n.Added DESC,n.rowid DESC" : channelId == null ? "v.rowid" : "l.Position";
