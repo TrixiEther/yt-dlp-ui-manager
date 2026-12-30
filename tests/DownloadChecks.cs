@@ -131,7 +131,7 @@ static class DownloadChecks
         {
             db.Open();
             using var script = db.CreateCommand();
-            script.CommandText = "CREATE TABLE Channels (Id TEXT,Name TEXT,Avatar TEXT); INSERT INTO Channels VALUES ('1','Старый',NULL); PRAGMA user_version=1;";
+            script.CommandText = "CREATE TABLE Channels (Id TEXT,Name TEXT,Avatar TEXT); CREATE TABLE Videos(Id TEXT PRIMARY KEY); INSERT INTO Channels VALUES ('1','Старый',NULL); PRAGMA user_version=1;";
             script.ExecuteNonQuery();
         }
         var migrated = new CatalogStore(legacy);

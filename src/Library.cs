@@ -27,6 +27,10 @@ public sealed record Playlist(string Id, string Title, string? Thumbnail, int? C
 
 public sealed record Video(string Id, string Title, long? Seconds, string? Thumbnail, long? Views, string? LiveStatus, string? Author = null)
 {
+    public DateOnly? Published { get; init; }
+    public string? AuthorId { get; init; }
+    internal Channel? AuthorChannel => AuthorId != null && YouTube.IsChannelId(AuthorId) && !string.IsNullOrWhiteSpace(Author)
+        ? new Channel(AuthorId, Author) : null;
     public string? NewsSource { get; init; }
     public bool Unread { get; init; }
     public DateTimeOffset? Discovered { get; init; }
@@ -46,8 +50,11 @@ public sealed record Video(string Id, string Title, long? Seconds, string? Thumb
 
 public sealed record Page(Channel Channel, List<Video> Videos, bool HasMore);
 
-// An optional author identity for folder naming only. It is never added to Channels.
-internal sealed record SingleVideo(Video Video, Channel? Author);
+// A playlist's owner determines the folder, but only the video's author can be followed here.
+internal sealed record SingleVideo(Video Video, CatalogSource? Source = null, Playlist? Playlist = null)
+{
+    public Channel? Author => Video.AuthorChannel;
+}
 
 public static partial class YouTube
 {
@@ -99,13 +106,32 @@ public static partial class YouTube
         return entries;
     }
 
+    static DateOnly? PublicationDate(JsonElement item)
+    {
+        // yt-dlp returns calendar dates in UTC. Never substitute the date of discovery.
+        foreach (var key in new[] { "upload_date", "release_date" })
+            if (DateOnly.TryParseExact(Text(item, key), "yyyyMMdd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var date)) return date;
+        var timestamp = Number(item, "timestamp") ?? Number(item, "release_timestamp");
+        return timestamp is > 0 and <= 253402300799
+            ? DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(timestamp.Value).UtcDateTime) : null;
+    }
+
     public static Video? ParseVideo(JsonElement item)
     {
         if (item.ValueKind != JsonValueKind.Object || Text(item, "id") is not { } id
             || !VideoId.IsMatch(id) || Text(item, "availability") is "private" or "premium_only"
             || Text(item, "title") is "[Private video]" or "[Deleted video]") return null;
-        return new Video(id, Text(item, "title") ?? id, Number(item, "duration"), Thumbnail(item),
-            Number(item, "view_count"), Text(item, "live_status"), Text(item, "channel") ?? Text(item, "uploader"));
+        string? title = Text(item, "title")?.Trim();
+        string? author = Text(item, "channel")?.Trim();
+        if (string.IsNullOrEmpty(author)) author = Text(item, "uploader")?.Trim();
+        var authorId = Text(item, "channel_id") ?? Text(item, "uploader_id");
+        return new Video(id, string.IsNullOrEmpty(title) ? id : title, Number(item, "duration"), Thumbnail(item),
+            Number(item, "view_count"), Text(item, "live_status"), string.IsNullOrEmpty(author) ? null : author)
+        {
+            Published = PublicationDate(item),
+            AuthorId = authorId != null && IsChannelId(authorId) ? authorId : null
+        };
     }
 
     internal static SingleVideo ParseSingleVideo(string json, string expectedId)
@@ -123,10 +149,7 @@ public static partial class YouTube
             if (!video.CanDownload || item.TryGetProperty("is_live", out var live) && live.ValueKind == JsonValueKind.True)
                 throw new InvalidOperationException("Видео пока недоступно для скачивания. Дождитесь окончания эфира или обработки записи.");
 
-            string? author = string.IsNullOrWhiteSpace(video.Author) ? null : video.Author.Trim();
-            var channel = Text(item, "channel_id") is { } id && IsChannelId(id) && author != null
-                ? new Channel(id, author) : null;
-            return new(video with { Author = author, Title = string.IsNullOrWhiteSpace(video.Title) ? video.Id : video.Title }, channel);
+            return new(video, video.AuthorChannel);
         }
         catch (JsonException)
         {

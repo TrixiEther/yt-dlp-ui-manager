@@ -27,7 +27,7 @@ internal sealed partial class CatalogStore
 
     const string JobsSql = """
         SELECT Id,VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,Created,Ended,FilePath,Bytes,Error,Imported,
-            ProfileJson,a.WatchId,a.ScheduleJson,a.RetryAt,n.Attempts,n.Due
+            ProfileJson,a.WatchId,a.ScheduleJson,a.RetryAt,n.Attempts,n.Due,Published,Author,Seconds
         FROM Downloads LEFT JOIN AutoJobs a ON a.JobId=Downloads.Id
         LEFT JOIN NetworkRetry n ON n.DownloadId=Downloads.Id
         """;
@@ -43,7 +43,10 @@ internal sealed partial class CatalogStore
         Schedule = r.IsDBNull(17) ? null : JsonSerializer.Deserialize<AutoSchedule>(r.GetString(17)),
         RetryAt = r.IsDBNull(18) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(18)),
         NetworkAttempts = r.IsDBNull(19) ? 0 : r.GetInt32(19),
-        NetworkDue = r.IsDBNull(20) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(20))
+        NetworkDue = r.IsDBNull(20) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(20)),
+        Published = r.IsDBNull(21) ? null : DateOnly.FromDayNumber(r.GetInt32(21)),
+        Author = r[22] as string,
+        Seconds = r[23] as long?
     };
 
     static DownloadJob? One(SqliteTransaction tx, string condition, params (string, object?)[] args)
@@ -165,11 +168,12 @@ internal sealed partial class CatalogStore
     {
         var (ownerName, folder) = Destination(tx, video, root, channel, playlist);
         Execute(tx, """
-            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
-            VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued',$profile)
+            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson,Published,Author,Seconds)
+            VALUES($id,$title,$image,$channel,$playlist,$root,$folder,'Queued',$profile,$published,$author,$seconds)
             """, ("$id", video.Id), ("$title", video.Title), ("$image", video.Thumbnail),
             ("$channel", ownerName), ("$playlist", playlist?.Title), ("$root", root), ("$folder", folder),
-            ("$profile", snapshot));
+            ("$profile", snapshot), ("$published", video.Published?.DayNumber), ("$author", video.Author),
+            ("$seconds", video.Seconds));
     }
 
     public DownloadJob? TakeNext(DateTimeOffset? localTime = null)
@@ -260,8 +264,9 @@ internal sealed partial class CatalogStore
             folder = DownloadPaths.Folder(job.Root, DirectoryName(tx, "", ownerId, name), null);
         }
         Execute(tx, """
-            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson)
-            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued',ProfileJson FROM Downloads WHERE Id=$id
+            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson,Published,Author,Seconds)
+            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued',ProfileJson,Published,Author,Seconds
+            FROM Downloads WHERE Id=$id
             """, ("$id", job.Id), ("$folder", folder));
         tx.Commit();
     }

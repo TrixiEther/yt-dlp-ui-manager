@@ -105,6 +105,12 @@ public partial class MainWindow
             ? j with { Availability = state } : j).ToList();
         byVideo = rows.GroupBy(j => j.VideoId).ToDictionary(g => g.Key,
             g => g.FirstOrDefault(j => j.Active) ?? g.FirstOrDefault(j => j.State == DownloadState.Completed) ?? g.First());
+        foreach (var dialog in OwnedWindows.OfType<SingleVideoWindow>())
+        {
+            var match = dialog.DisplayedJob is long id ? rows.Find(j => j.Id == id) : byVideo.GetValueOrDefault(dialog.VideoId);
+            if (match != null && (dialog.DisplayedJob != null || match.Active || match.State == DownloadState.Completed))
+                dialog.ShowJob(match);
+        }
         Videos.Tag = byVideo;
         int count = rows.Count(j => j.Active);
         QueueCount.Text = (count > 0 ? $"   {count}" : "") + (paused ? "   Ⅱ" : "");
@@ -143,8 +149,7 @@ public partial class MainWindow
             { CanOpen: true } => "Открыть файл",
             { State: DownloadState.Completed } => "В историю",
             _ when count > 1 => $"В очередь · {count}",
-            _ when queue?.Current != null || queue?.Paused == true => "В очередь",
-            _ => "Скачать видео"
+            _ => "Предпросмотр"
         };
         DownloadIcon.Text = existing ? "\uE8A7" : "\uE896";
         DownloadButton.IsEnabled = operation == null && filtering == null && !searchDelay.IsEnabled &&
@@ -169,6 +174,11 @@ public partial class MainWindow
                 }
             }
             if (queue == null) return;
+            if (Videos.SelectedItems.Count == 1)
+            {
+                PreviewSingle(new SingleVideo(SelectedVideo, SelectedSource, currentPlaylist), fromLink: false);
+                return;
+            }
             var chosen = Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet();
             var root = DownloadPaths.Root(Folder.Text);
             var profile = oneTimeProfile == null ? ActiveProfile : oneTimeProfile with { Name = "Разовые настройки" };
@@ -249,6 +259,13 @@ public partial class MainWindow
             switch (action)
             {
                 case "back": ShowLibrary(); break;
+                case "preview" when job != null:
+                    var saved = store.Search(null, null, job.VideoId, 1, exactId: true).Rows.FirstOrDefault();
+                    var video = new Video(job.VideoId, job.Title, job.Seconds ?? saved?.Seconds, job.Thumbnail ?? saved?.Thumbnail,
+                        null, null, job.Author ?? saved?.Author) { Published = job.Published ?? saved?.Published };
+                    new SingleVideoWindow(store, new SingleVideo(video), job.Root, job.Profile,
+                        thumbnails, theme.Choice, job) { Owner = this }.ShowDialog();
+                    break;
                 case "pause" when queue != null:
                     queue.SetPaused(!queue.Paused);
                     NotifyDownloads(queue.Paused ? "Пауза. Текущее задание завершится, следующие будут ждать." : "Очередь возобновлена.");

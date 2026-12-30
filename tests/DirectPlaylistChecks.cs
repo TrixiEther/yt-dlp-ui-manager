@@ -6,7 +6,15 @@ using YtDlpManager;
 
 static partial class Program
 {
-    internal const string RestoreV6 = """
+    internal const string RestoreV7 = """
+        ALTER TABLE Videos DROP COLUMN Published;
+        ALTER TABLE Videos DROP COLUMN AuthorId;
+        ALTER TABLE Downloads DROP COLUMN Published;
+        ALTER TABLE Downloads DROP COLUMN Author;
+        ALTER TABLE Downloads DROP COLUMN Seconds;
+        PRAGMA user_version=7;
+        """;
+    internal const string RestoreV6 = RestoreV7 + """
         DROP VIEW Channels;
         DROP INDEX DirectIdIndex;
         ALTER TABLE Sources DROP COLUMN DirectId;
@@ -169,7 +177,8 @@ static partial class Program
         File.WriteAllText(file, "fixture");
         db.Finish(db.TakeNext()!, DownloadState.Completed, file);
         db.Paused = true;
-        var history = db.Jobs();
+        // These display fields did not exist in 0.9.0. Compare every original field.
+        var history = db.Jobs().Select(j => j with { Author = null, Seconds = null, Published = null }).ToList();
 
         void Sql(string sql)
         {

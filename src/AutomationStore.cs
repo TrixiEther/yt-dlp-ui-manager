@@ -91,12 +91,14 @@ internal sealed partial class CatalogStore
         int available = AutoLimit - Convert.ToInt32(count.ExecuteScalar());
         if (available <= 0) return 0;
         using var pending = Command(tx, """
-            SELECT v.Id,v.Title,v.Seconds,v.Thumbnail,v.LiveStatus FROM AutoPending p JOIN Videos v ON v.Id=p.VideoId
+            SELECT v.Id,v.Title,v.Seconds,v.Thumbnail,v.LiveStatus,v.Author,v.Published
+            FROM AutoPending p JOIN Videos v ON v.Id=p.VideoId
             WHERE p.WatchId=$id ORDER BY p.rowid LIMIT $limit
             """, ("$id", watch.Id), ("$limit", available));
         List<Video> videos = [];
         using (var r = pending.ExecuteReader())
-            while (r.Read()) videos.Add(new(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string, null, r[4] as string));
+            while (r.Read()) videos.Add(new(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string, null,
+                r[4] as string, r[5] as string) { Published = r.IsDBNull(6) ? null : DateOnly.FromDayNumber(r.GetInt32(6)) });
         int added = 0;
         foreach (var video in videos)
         {

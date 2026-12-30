@@ -84,7 +84,15 @@ internal sealed partial class CatalogStore
     public long Follow(string channelId, string? playlistId, DateTimeOffset now)
     {
         using var db = Open();
-        using var cmd = Command(db, """
+        using var tx = db.BeginTransaction();
+        long id = Follow(tx, channelId, playlistId, now);
+        tx.Commit();
+        return id;
+    }
+
+    static long Follow(SqliteTransaction tx, string channelId, string? playlistId, DateTimeOffset now)
+    {
+        using var cmd = Command(tx, """
             INSERT INTO Watches(ChannelId,PlaylistId,NextCheck)
             SELECT $c,$p,$now WHERE ($p='' AND EXISTS(SELECT 1 FROM Channels WHERE Id=$c))
                 OR EXISTS(SELECT 1 FROM Playlists WHERE ChannelId=$c AND Id=$p)

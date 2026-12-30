@@ -132,6 +132,7 @@ static class TrackingChecks
             using var cmd = sql.CreateCommand();
             cmd.CommandText = """
                 CREATE TABLE Channels(Id TEXT PRIMARY KEY,Name TEXT,Avatar TEXT);
+                CREATE TABLE Videos(Id TEXT PRIMARY KEY);
                 CREATE TABLE Downloads(Id INTEGER PRIMARY KEY,State TEXT);
                 CREATE TABLE Playlists(Id TEXT,ChannelId TEXT,Title TEXT,Thumbnail TEXT);
                 INSERT INTO Channels VALUES ('1','Сохранённый канал',NULL);

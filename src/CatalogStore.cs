@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 7) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 8) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -109,6 +109,15 @@ internal sealed partial class CatalogStore
             CREATE UNIQUE INDEX DirectIdIndex ON Sources(DirectId) WHERE DirectId IS NOT NULL;
             CREATE VIEW Channels AS SELECT rowid AS rowid,* FROM Sources WHERE DirectId IS NULL;
             PRAGMA user_version=7;
+            """);
+        // History outlives the source. Keep its display data with the download snapshot.
+        if (current < 8) Execute(tx, """
+            ALTER TABLE Videos ADD COLUMN Published INTEGER;
+            ALTER TABLE Videos ADD COLUMN AuthorId TEXT;
+            ALTER TABLE Downloads ADD COLUMN Published INTEGER;
+            ALTER TABLE Downloads ADD COLUMN Author TEXT;
+            ALTER TABLE Downloads ADD COLUMN Seconds INTEGER;
+            PRAGMA user_version=8;
             """);
         if (current == 0)
             foreach (var channel in legacy) UpsertChannel(tx, channel);
@@ -312,16 +321,17 @@ internal sealed partial class CatalogStore
         }
 
         using var upsert = Command(db, """
-            INSERT INTO Videos(Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,SearchText)
-            VALUES($id,$title,$seconds,$image,$views,$live,$author,$search)
+            INSERT INTO Videos(Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,SearchText,Published,AuthorId)
+            VALUES($id,$title,$seconds,$image,$views,$live,$author,$search,$published,$authorId)
             ON CONFLICT(Id) DO UPDATE SET Title=excluded.Title, Seconds=COALESCE(excluded.Seconds,Videos.Seconds),
                 Thumbnail=COALESCE(excluded.Thumbnail,Videos.Thumbnail), Views=COALESCE(excluded.Views,Videos.Views),
                 LiveStatus=excluded.LiveStatus, Author=COALESCE(excluded.Author,Videos.Author),
+                Published=COALESCE(excluded.Published,Videos.Published), AuthorId=COALESCE(excluded.AuthorId,Videos.AuthorId),
                 SearchText=CASE WHEN excluded.Author IS NULL AND Videos.Author IS NOT NULL
                     THEN excluded.SearchText || ' ' || normalize_author(Videos.Author) ELSE excluded.SearchText END
             """);
         db.Connection!.CreateFunction<string, string>("normalize_author", Normalize);
-        foreach (var name in new[] { "$id", "$title", "$seconds", "$image", "$views", "$live", "$author", "$search" })
+        foreach (var name in new[] { "$id", "$title", "$seconds", "$image", "$views", "$live", "$author", "$search", "$published", "$authorId" })
             upsert.Parameters.AddWithValue(name, DBNull.Value);
         using var link = Command(db, """
             INSERT OR REPLACE INTO VideoLinks(ChannelId,PlaylistId,VideoId,Position) VALUES($channel,$playlist,$id,$pos)
@@ -337,6 +347,8 @@ internal sealed partial class CatalogStore
             upsert.Parameters["$views"].Value = (object?)v.Views ?? DBNull.Value;
             upsert.Parameters["$live"].Value = (object?)v.LiveStatus ?? DBNull.Value;
             upsert.Parameters["$author"].Value = (object?)author ?? DBNull.Value;
+            upsert.Parameters["$published"].Value = (object?)v.Published?.DayNumber ?? DBNull.Value;
+            upsert.Parameters["$authorId"].Value = (object?)v.AuthorId ?? DBNull.Value;
             upsert.Parameters["$search"].Value = Normalize($"{v.Title} {author} {v.Id}");
             upsert.ExecuteNonQuery();
             link.Parameters["$id"].Value = v.Id;
@@ -371,7 +383,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction(deferred: true);
         using var cancel = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle!));
         using var command = Command(tx, "");
-        string columns = "v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author";
+        string columns = "v.Id,Title,Seconds,Thumbnail,Views,LiveStatus,Author,Published,AuthorId";
         var from = new StringBuilder();
         string count;
         if (feed)
@@ -430,9 +442,11 @@ internal sealed partial class CatalogStore
             videos.Add(new Video(r.GetString(0), r.GetString(1), r[2] as long?, r[3] as string,
                 r[4] as long?, r[5] as string, r[6] as string)
             {
-                NewsSource = feed ? r[9] as string : null,
-                Unread = feed && r.GetBoolean(8),
-                Discovered = feed ? DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(7)) : null
+                Published = r.IsDBNull(7) ? null : DateOnly.FromDayNumber(r.GetInt32(7)),
+                AuthorId = r[8] as string,
+                NewsSource = feed ? r[11] as string : null,
+                Unread = feed && r.GetBoolean(10),
+                Discovered = feed ? DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)) : null
             });
         }
         return new VideoResults(videos, total);

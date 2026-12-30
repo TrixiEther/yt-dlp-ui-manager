@@ -104,8 +104,7 @@ public partial class ProfileWindow : Window
                 return;
             }
             var job = preview with { Profile = draft };
-            PreviewPath.Text = Path.Combine(job.Folder, DownloadPaths.Template(job)
-                .Replace("%(ext)s", draft.Container == "auto" ? "<формат>" : draft.Container));
+            PreviewPath.Text = DownloadPaths.PreviewPath(job);
             CommandLine.Text = YtDlp.PreviewCommand(job);
             Message(proxyConfigured
                 ? "Внешний запуск этой команды не использует прокси и историю приложения."
