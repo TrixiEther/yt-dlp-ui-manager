@@ -150,12 +150,14 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var tx = db.BeginTransaction();
         using var add = Command(tx, """
-            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Root,Folder,State,Ended,FilePath,Bytes,Imported)
+            INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Root,Folder,State,Ended,FilePath,Bytes,Imported,Author,Seconds,Published)
             SELECT $id,COALESCE((SELECT Title FROM Videos WHERE Id=$id),$title),
                 (SELECT Thumbnail FROM Videos WHERE Id=$id),
                 COALESCE((SELECT Name FROM Channels WHERE Id=$channel),
                          (SELECT Author FROM Videos WHERE Id=$id),'Локальный файл'),
-                $folder,$folder,'Completed',unixepoch(),$path,$size,1
+                $folder,$folder,'Completed',unixepoch(),$path,$size,1,
+                (SELECT Author FROM Videos WHERE Id=$id),(SELECT Seconds FROM Videos WHERE Id=$id),
+                (SELECT Published FROM Videos WHERE Id=$id)
             WHERE ($channel IS NULL OR EXISTS(SELECT 1 FROM VideoLinks
                 WHERE ChannelId=$channel AND VideoId=$id AND PlaylistId IS NULL))
               AND NOT EXISTS(SELECT 1 FROM Downloads WHERE VideoId=$id AND State IN ('Completed','Running','Queued'))

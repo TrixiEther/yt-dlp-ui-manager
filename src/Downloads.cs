@@ -11,6 +11,9 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     string? Playlist, string Root, string Folder, DownloadState State, DateTimeOffset Created, DateTimeOffset? Ended,
     string? FilePath, long? Bytes, string? Error, bool Imported, DownloadProfile? Profile = null)
 {
+    public string? Author { get; init; }
+    public long? Seconds { get; init; }
+    public DateOnly? Published { get; init; }
     public long? AutoWatchId { get; init; }
     public AutoSchedule? Schedule { get; init; }
     public DateTimeOffset? RetryAt { get; init; }
@@ -91,6 +94,10 @@ internal static class DownloadPaths
         var name = Segment(job.Title, Math.Clamp(235 - job.Folder.Length - 20, 10, 110));
         return $"{name} [{job.VideoId}].%(ext)s";
     }
+
+    public static string PreviewPath(DownloadJob job) =>
+        job.FilePath ?? Path.Combine(job.Folder, Template(job).Replace("%(ext)s",
+            job.Profile?.Container is null or "auto" ? "<формат>" : job.Profile.Container));
 
     public static string? IdFromPath(string path)
     {

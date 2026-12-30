@@ -425,6 +425,12 @@ public partial class MainWindow : Window
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
+        if (readingVideo && e.Key == Key.Escape && operation != null)
+        {
+            e.Handled = true;
+            Cancel_Click(this, e);
+            return;
+        }
         if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && SearchBox.IsVisible && SearchBox.IsEnabled)
         {
             SearchBox.Focus();

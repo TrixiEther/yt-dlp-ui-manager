@@ -73,6 +73,7 @@ static partial class Program
         Reject<IOException>(() => YtDlp.CompletedFile(output, folder), "Wrong destination");
         File.Delete(path);
         CheckStore(root, page);
+        CheckPreviewStore(root);
         CheckDirectPlaylists(root);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         CollectionChecks.Run(root);
@@ -169,7 +170,12 @@ static partial class Program
                         Click(editor.SaveProfile);
                     });
                     Check(offline.ProfilePicker.Text == "Лекции", "Saved copy selected in current playlist");
-                    Click(offline.DownloadButton);
+                    OpenCard(offline, offline.DownloadButton, dialog =>
+                    {
+                        Check(dialog.SelectedProfile.Name == "Лекции" && dialog.Target.Text.StartsWith(Path.Combine(folder, "Тест", "Лекции"))
+                            && dialog.Target.Text.EndsWith(".mp4"), "Preview preserves playlist context and selected profile");
+                        Click(dialog.Confirm);
+                    });
                     await Task.Delay(150);
                     Check(db.Jobs().Single().Folder == Path.Combine(folder, "Тест", "Лекции") &&
                         db.Jobs().Single().Profile is { Name: "Лекции", Metadata: true, Rate: "2M" }, "Playlist folder and profile captured");
@@ -395,7 +401,7 @@ static partial class Program
                 {
                     if (window.MiniSpeed.Text.Contains('%')) sawProgress = true;
                 });
-                Click(window.DownloadButton);
+                OpenCard(window, window.DownloadButton, dialog => Click(dialog.Confirm));
                 var store = new CatalogStore(root);
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
                 while (store.Jobs().Any(j => j.Active)) await Task.Delay(100, timeout.Token);
@@ -942,7 +948,8 @@ static partial class Program
     {
         var grid = (FrameworkElement)window.Content;
         grid.UpdateLayout();
-        var bitmap = new RenderTargetBitmap((int)grid.ActualWidth, (int)grid.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var bounds = grid.LayoutTransform.TransformBounds(new Rect(grid.RenderSize));
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(bounds.Width), (int)Math.Ceiling(bounds.Height), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(grid);
         var png = new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(bitmap));

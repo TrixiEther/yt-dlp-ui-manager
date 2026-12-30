@@ -11,12 +11,17 @@ public partial class SingleVideoWindow : Window
 {
     readonly CatalogStore store;
     readonly SingleVideo item;
-    readonly DispatcherTimer previewDelay = new() { Interval = TimeSpan.FromMilliseconds(240) };
-    internal bool Added { get; private set; }
+    readonly DispatcherTimer previewDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    readonly bool inCatalog;
+    bool confirming;
+    internal PreviewResult Result { get; private set; } = new(false);
+    internal bool Added => Result.Added;
     internal DownloadProfile SelectedProfile => (DownloadProfile)Profiles.SelectedItem;
+    internal long? DisplayedJob { get; private set; }
+    internal string VideoId => item.Video.Id;
 
     internal SingleVideoWindow(CatalogStore store, SingleVideo item, string root, DownloadProfile? selected,
-        Thumbnails images, Appearance theme)
+        Thumbnails images, Appearance theme, DownloadJob? existing = null)
     {
         this.store = store;
         this.item = item;
@@ -26,13 +31,37 @@ public partial class SingleVideoWindow : Window
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         var video = item.Video;
         DataContext = video;
-        Author.Text = video.Author ?? "Неизвестный канал";
-        Info.Text = video.Duration.Length > 0 ? $"{video.Duration}  ·  {video.Id}" : video.Id;
+        Author.Text = video.Author ?? "Автор не указан";
+        Info.Text = string.Join("  ·  ", new[] { video.Duration, video.Published?.ToString("dd.MM.yyyy") }
+            .Where(s => !string.IsNullOrEmpty(s)));
+        Info.Visibility = Info.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         Loaded += (_, _) =>
         {
-            Profiles.Focus();
+            if (DisplayedJob == null) Profiles.Focus();
+            else Dismiss.Focus();
             images.Show(Cover);
         };
+        Closed += (_, _) => previewDelay.Stop();
+        if (existing != null)
+        {
+            ShowJob(existing);
+            return;
+        }
+
+        var state = store.PreviewStateFor(item);
+        if (state.Job is { Active: true } or { State: DownloadState.Completed })
+        {
+            ShowJob(state.Job);
+            return;
+        }
+        StateLabel.Text = state.Job == null ? "Не скачано" : $"В истории · {state.Job.Label}";
+        inCatalog = state.InCatalog;
+        AddChannel.Visibility = !inCatalog && item.Author != null ? Visibility.Visible : Visibility.Collapsed;
+        FollowChannel.Visibility = !state.Followed && item.Author != null ? Visibility.Visible : Visibility.Collapsed;
+        FollowChannel.IsEnabled = inCatalog;
+        ChannelHint.Text = item.Author == null ? "Канал автора не определён. Доступна разовая загрузка."
+            : state.Followed ? "Канал автора уже отслеживается."
+            : inCatalog ? "Канал автора уже есть в каталоге." : "Канал и подписка добавляются только по вашему выбору.";
 
         var profiles = store.Profiles(ProfileScope.Global);
         selected ??= profiles.Effective;
@@ -40,16 +69,37 @@ public partial class SingleVideoWindow : Window
         Profiles.ItemsSource = profiles.Items;
         Profiles.SelectedItem = selected;
         RootFolder.Text = root;
+        Profiles.SelectionChanged += (_, _) => Preview();
         RootFolder.TextChanged += (_, _) =>
         {
             previewDelay.Stop();
+            Confirm.IsEnabled = false;
             TargetLabel.Text = "Проверяем путь…";
+            AutoHint.Visibility = Visibility.Collapsed;
             Target.Text = "";
             previewDelay.Start();
         };
         previewDelay.Tick += (_, _) => Preview();
-        Closed += (_, _) => previewDelay.Stop();
         Preview();
+    }
+
+    internal void ShowJob(DownloadJob job)
+    {
+        if (job.VideoId != VideoId || confirming) return;
+        previewDelay.Stop();
+        DisplayedJob = job.Id;
+        Options.Visibility = AuthorActions.Visibility = Confirm.Visibility = Visibility.Collapsed;
+        Dismiss.Content = "Закрыть";
+        StateLabel.Text = job.Label;
+        JobProfile.Text = job.Imported ? "Добавлено с диска" : job.ProfileLabel;
+        JobProfile.Visibility = JobProfile.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowPath(job);
+    }
+
+    void ChannelChoice_Changed(object sender, RoutedEventArgs e)
+    {
+        FollowChannel.IsEnabled = inCatalog || AddChannel.IsChecked == true;
+        if (!FollowChannel.IsEnabled) FollowChannel.IsChecked = false;
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
@@ -62,19 +112,29 @@ public partial class SingleVideoWindow : Window
     void Preview()
     {
         previewDelay.Stop();
+        if (DisplayedJob != null || Profiles.SelectedItem == null) return;
         try
         {
-            var job = store.PreviewJob(item.Video, RootFolder.Text, item.Author, null);
-            TargetLabel.Text = "Видео сохранится в папке";
-            Target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
-            Target.Text = job.Folder;
+            ShowPath(store.PreviewVideo(item, RootFolder.Text, SelectedProfile));
+            Confirm.IsEnabled = true;
         }
         catch (Exception ex) { Error(ex.Message); }
     }
 
+    void ShowPath(DownloadJob job)
+    {
+        TargetLabel.Text = job.FilePath == null ? "Предполагаемый путь" : "Путь из истории";
+        Target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+        Target.Text = DownloadPaths.PreviewPath(job);
+        AutoHint.Visibility = job.FilePath == null && job.Profile?.Container is null or "auto"
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     void Error(string text)
     {
+        Confirm.IsEnabled = false;
         TargetLabel.Text = "Проверьте параметры загрузки";
+        AutoHint.Visibility = Visibility.Collapsed;
         Target.SetResourceReference(TextBlock.ForegroundProperty, "Error");
         Target.Text = text;
     }
@@ -88,14 +148,18 @@ public partial class SingleVideoWindow : Window
 
     void Confirm_Click(object sender, RoutedEventArgs e)
     {
-        previewDelay.Stop();
+        if (confirming || DisplayedJob != null || !Confirm.IsEnabled) return;
+        confirming = true;
         try
         {
-            // Enqueue rechecks the ID in the same transaction as the insert. An automatic
-            // job may have arrived while the user was choosing a folder or profile.
-            Added = store.Enqueue([item.Video], RootFolder.Text, item.Author, null, SelectedProfile).Added == 1;
+            Result = store.ConfirmVideo(item, RootFolder.Text, SelectedProfile,
+                AddChannel.IsChecked == true, FollowChannel.IsChecked == true);
             DialogResult = true;
         }
-        catch (Exception ex) { Error(ex.Message); }
+        catch (Exception ex)
+        {
+            confirming = false;
+            Error(ex.Message);
+        }
     }
 }

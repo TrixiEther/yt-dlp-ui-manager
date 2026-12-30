@@ -1,60 +1,82 @@
 <Window x:Class="YtDlpManager.SingleVideoWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Видео по ссылке" Icon="App.ico" Width="614" MinWidth="460" SizeToContent="Height"
+        Title="Карточка видео" Icon="App.ico" Width="654" MinWidth="460" SizeToContent="Height"
         ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="14"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True"
         Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}">
     <DockPanel Background="{DynamicResource Canvas}" KeyboardNavigation.TabNavigation="Cycle">
-        <DockPanel DockPanel.Dock="Bottom" Margin="24,18,24,20">
-            <Button x:Name="Confirm" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}"
-                    Click="Confirm_Click" IsDefault="True" TabIndex="4" Margin="8,0,0,0" Content="В очередь" />
-            <Button DockPanel.Dock="Right" Content="Отмена" IsCancel="True" TabIndex="3" />
-            <TextBlock Text="Без добавления канала и подписки" Style="{StaticResource Small}"
-                       TextWrapping="Wrap" Margin="0,0,12,0" />
-        </DockPanel>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="24,20,24,0" Focusable="False">
-            <StackPanel>
-                <TextBlock Text="Видео по ссылке" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,16" />
-                <Grid Margin="0,0,0,21">
+        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="22,14">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="Dismiss" Content="Отмена" IsCancel="True" TabIndex="6" MinWidth="94" />
+                <Button x:Name="Confirm" Style="{StaticResource PrimaryButton}" Click="Confirm_Click" IsDefault="True"
+                        TabIndex="5" Margin="10,0,0,0" Content="В очередь" MinWidth="122" />
+            </StackPanel>
+        </Border>
+        <ScrollViewer x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <StackPanel Margin="22,18,22,18">
+                <DockPanel Margin="0,0,0,16">
+                    <Border DockPanel.Dock="Right" Background="{DynamicResource Soft}" CornerRadius="8" Padding="10,5" VerticalAlignment="Center">
+                        <TextBlock x:Name="StateLabel" FontSize="13" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+                    </Border>
+                    <TextBlock Text="Карточка видео" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </DockPanel>
+                <Grid Margin="0,0,0,18">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Grid Width="144" Height="81" Margin="0,0,16,0" Background="{DynamicResource Soft}">
-                        <Grid.Clip><RectangleGeometry Rect="0,0,144,81" RadiusX="8" RadiusY="8" /></Grid.Clip>
+                    <Grid Width="160" Height="90" Margin="0,0,16,0" Background="{DynamicResource Soft}">
+                        <Grid.Clip><RectangleGeometry Rect="0,0,160,90" RadiusX="8" RadiusY="8" /></Grid.Clip>
                         <Path Data="M0,0 L0,22 L18,11 Z" Fill="{DynamicResource Thumb}"
                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        <Image x:Name="Cover" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <Image x:Name="Cover" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"
+                               AutomationProperties.Name="Обложка видео" />
                     </Grid>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock x:Name="VideoTitle" Text="{Binding Title}" ToolTip="{Binding Title}" TextWrapping="Wrap"
                                    TextTrimming="CharacterEllipsis" MaxHeight="46" FontSize="16" FontWeight="SemiBold" />
-                        <TextBlock x:Name="Author" TextTrimming="CharacterEllipsis" Margin="0,5,0,2" />
-                        <TextBlock x:Name="Info" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="Author" TextTrimming="CharacterEllipsis" Margin="0,4,0,3"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        <TextBlock x:Name="Info" Style="{StaticResource Small}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Id, StringFormat=YouTube  ·  {0}}" Style="{StaticResource Small}" Margin="0,2,0,0" />
                     </StackPanel>
                 </Grid>
-                <TextBlock Text="Профиль загрузки" FontWeight="SemiBold" Margin="0,0,0,6" />
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="Profiles" DisplayMemberPath="Name" TabIndex="0" AutomationProperties.Name="Профиль загрузки" />
-                    <TextBlock Grid.Column="1" Style="{StaticResource Small}" Margin="12,0,0,0"
-                               Text="{Binding SelectedItem.Description, ElementName=Profiles}" />
-                </Grid>
-                <TextBlock Text="Корневая папка" FontWeight="SemiBold" Margin="0,16,0,6" />
-                <DockPanel>
-                    <Button DockPanel.Dock="Right" Content="Выбрать…" TabIndex="2" Click="Browse_Click" Margin="8,0,0,0" />
-                    <TextBox x:Name="RootFolder" Tag="Путь к папке" TabIndex="1" AutomationProperties.Name="Корневая папка" />
-                </DockPanel>
-                <Border Background="{DynamicResource Soft}" CornerRadius="8" Padding="12,10" Margin="0,12,0,0">
+                <StackPanel x:Name="Options">
+                    <TextBlock Text="Профиль загрузки" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="Profiles" DisplayMemberPath="Name" TabIndex="0" AutomationProperties.Name="Профиль загрузки" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource Small}" Margin="12,0,0,0"
+                                   Text="{Binding SelectedItem.Description, ElementName=Profiles}" />
+                    </Grid>
+                    <TextBlock Text="Корневая папка" FontWeight="SemiBold" Margin="0,15,0,6" />
+                    <DockPanel>
+                        <Button x:Name="Browse" DockPanel.Dock="Right" Content="Выбрать…" TabIndex="2" Click="Browse_Click" Margin="8,0,0,0" />
+                        <TextBox x:Name="RootFolder" Tag="Путь к папке" TabIndex="1" AutomationProperties.Name="Корневая папка" />
+                    </DockPanel>
+                </StackPanel>
+                <TextBlock x:Name="JobProfile" FontWeight="SemiBold" Visibility="Collapsed" TextWrapping="Wrap" />
+                <Border Background="{DynamicResource Soft}" CornerRadius="8" Padding="13,11" Margin="0,12,0,0">
                     <StackPanel>
-                        <TextBlock x:Name="TargetLabel" Text="Видео сохранится в папке" Style="{StaticResource Small}" />
-                        <TextBlock x:Name="Target" TextWrapping="Wrap" Margin="0,3,0,0" AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock x:Name="TargetLabel" Style="{StaticResource Small}" />
+                        <TextBlock x:Name="Target" TextWrapping="Wrap" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock x:Name="AutoHint" Text="Расширение файла выберет yt-dlp при загрузке." TextWrapping="Wrap"
+                                   Visibility="Collapsed" Style="{StaticResource Small}" Margin="0,5,0,0" />
                     </StackPanel>
                 </Border>
+                <StackPanel x:Name="AuthorActions" Margin="0,14,0,0">
+                    <WrapPanel>
+                        <CheckBox x:Name="AddChannel" Content="Добавить канал автора" TabIndex="3" Margin="0,0,18,4"
+                                  Checked="ChannelChoice_Changed" Unchecked="ChannelChoice_Changed" />
+                        <CheckBox x:Name="FollowChannel" Content="Отслеживать канал" TabIndex="4" Margin="0,0,0,4"
+                                  ToolTip="Первая проверка запомнит уже вышедшие видео без автозагрузки." />
+                    </WrapPanel>
+                    <TextBlock x:Name="ChannelHint" Style="{StaticResource Small}" TextWrapping="Wrap" />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

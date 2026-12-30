@@ -579,7 +579,7 @@
                 </DockPanel>
                 <DockPanel>
                     <Button x:Name="DownloadButton" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Width="164"
-                            Click="Download_Click" Margin="12,0,0,0" IsEnabled="False" AutomationProperties.Name="Скачать видео">
+                            Click="Download_Click" Margin="12,0,0,0" IsEnabled="False" AutomationProperties.Name="{Binding Text, ElementName=DownloadLabel}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock x:Name="DownloadIcon" Text="&#xE896;" Style="{StaticResource Symbol}" Margin="0,0,9,0" />
                             <TextBlock x:Name="DownloadLabel" Text="Скачать видео" />

@@ -156,6 +156,8 @@
                                 </TextBlock>
                             </StackPanel>
                             <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                <Button Content="Карточка" Style="{StaticResource Action}" Click="Action_Click" Tag="preview"
+                                        AutomationProperties.Name="Карточка видео" />
                                 <Button Content="Отменить" Style="{StaticResource Action}" Click="Action_Click" Tag="cancel"
                                         Visibility="{Binding Active, Converter={StaticResource VisibleIf}}" />
                                 <Button Content="Повторить" Style="{StaticResource Action}" Click="Action_Click" Tag="retry"

@@ -39,6 +39,18 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(playlist, StringC
     }
 }
 
+const string authorUrl = "https://www.youtube.com/channel/UC0000000000000000000002";
+if (args.Length > 2 && args[^2] == "--" && args.Contains("--flat-playlist") && args.Contains("-J") &&
+    args[^1] is authorUrl + "/videos" or authorUrl + "/playlists")
+{
+    Console.WriteLine(JsonSerializer.Serialize(new
+    {
+        channel_id = "UC0000000000000000000002", channel = "Мир природы",
+        entries = args[^1].EndsWith("/videos") ? new[] { new { id = "Single_0008", title = "Ледники" } } : []
+    }));
+    return 0;
+}
+
 const string watch = "https://www.youtube.com/watch?v=";
 if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComparison.Ordinal)
     && args.Count(a => a.StartsWith("https://", StringComparison.Ordinal)) == 1
@@ -51,11 +63,16 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
         {
             case "Single_0001":
             case "Single_0005":
+            case "Single_0008":
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
-                    id, title = "Как устроено северное сияние", channel = "Мир природы",
+                    id, title = id == "Single_0008" ? "Ледники" : "Как устроено северное сияние", channel = "Мир природы",
+                    upload_date = "20240229", thumbnail = id == "Single_0001" ? "https://i.ytimg.com/vi/Single_0001/hqdefault.jpg" : null,
                     channel_id = "UC0000000000000000000002", duration = 492, live_status = "not_live"
                 }));
+                return 0;
+            case "Single_0007":
+                Console.WriteLine("""{"id":"Single_0007","title":" ","upload_date":"20240230"}""");
                 return 0;
             case "Single_0002":
                 Console.Error.WriteLine("ERROR: Private video");

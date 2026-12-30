@@ -7,7 +7,7 @@ namespace YtDlpManager;
 public partial class MainWindow
 {
     YouTubeLink? inputLink;
-    bool exactVideoSearch;
+    bool exactVideoSearch, readingVideo;
 
     void LinkInput_Changed(object sender, TextChangedEventArgs e)
     {
@@ -39,6 +39,12 @@ public partial class MainWindow
             { Kind: LinkKind.Live } => $"Трансляция  ·  {inputLink.Id}",
             _ => $"Видео  ·  {inputLink.Id}"
         };
+        if (inputLink is { Playlist: null, Kind: LinkKind.Video or LinkKind.Shorts or LinkKind.Live } link &&
+            byVideo.TryGetValue(link.Id, out var job))
+        {
+            hint += $"  ·  {job.Label}";
+            AddLabel.Text = job.Active ? "К очереди" : "В историю";
+        }
         ShowLinkHint(hint, inputLink == null);
     }
 
@@ -163,32 +169,57 @@ public partial class MainWindow
 
         ShowLibrary();
         SingleVideo? item = null;
-        await RunAsync("Получаем сведения о видео…", async token =>
+        readingVideo = true;
+        try
         {
-            var result = await engine.ReadSingleAsync(id, token);
-            token.ThrowIfCancellationRequested();
-            item = result;
-        });
+            await RunAsync("Получаем сведения о видео…  Esc — отменить", async token =>
+            {
+                var result = await engine.ReadSingleAsync(id, token);
+                token.ThrowIfCancellationRequested();
+                item = result;
+            });
+        }
+        finally { readingVideo = false; }
         if (closed || closeAfterCancel) return;
         if (item == null)
         {
+            AddLabel.Text = "Повторить";
+            AddSymbol.Text = "\uE72C";
             ChannelInput.Focus();
             return;
         }
         if (ShowLinkedJob(id)) return;
+        PreviewSingle(item, fromLink: true);
+    }
 
+    void PreviewSingle(SingleVideo item, bool fromLink)
+    {
+        if (queue == null) return;
         var once = oneTimeProfile is { } profile ? profile with { Name = "Разовые настройки" } : null;
         var dialog = new SingleVideoWindow(store, item, Folder.Text, once ?? ActiveProfile, thumbnails, theme.Choice)
             { Owner = this };
         if (dialog.ShowDialog() != true)
         {
-            SetStatus("Добавление видео отменено.");
-            ChannelInput.Focus();
+            if (dialog.DisplayedJob == null) SetStatus("Добавление видео отменено.");
+            if (fromLink) ChannelInput.Focus();
             return;
         }
         if (dialog.Added && dialog.SelectedProfile == once) LoadProfiles();
+        if (dialog.Result.AddedChannel is { } channel)
+        {
+            channels.Add(channel);
+            SelectChannel(channel);
+            RefreshTotals();
+            if (indexer != null) _ = indexer.EnqueueAsync(channel);
+        }
+        if (dialog.Result.WatchId is { } watch)
+        {
+            RefreshTracking();
+            ScheduleChecks(false, watch);
+        }
         SyncDownloads();
-        queue.Wake();
-        ShowLinkedJob(id, dialog.Added);
+        if (dialog.Added) queue.Wake();
+        if (fromLink) ShowLinkedJob(item.Video.Id, dialog.Added);
+        else SetStatus(dialog.Added ? "Видео добавлено в очередь." : "Видео уже в очереди или истории.");
     }
 }
