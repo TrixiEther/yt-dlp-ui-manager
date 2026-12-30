@@ -1,0 +1,123 @@
+<Window x:Class="YtDlpManager.BatchWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:YtDlpManager"
+        Title="Список ссылок" Icon="App.ico" Width="780" Height="662" MinWidth="536" MinHeight="414"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="14"
+        TextOptions.TextFormattingMode="Display" UseLayoutRounding="True"
+        Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="VisibleIf" />
+        <DataTemplate DataType="{x:Type local:BatchLine}">
+            <DockPanel>
+                <TextBlock Text="{Binding Number}" Width="40" Style="{StaticResource Small}" />
+                <CheckBox x:Name="Include" IsChecked="{Binding Selected}" IsEnabled="{Binding Valid}" Click="Input_Changed"
+                          VerticalAlignment="Center" AutomationProperties.Name="{Binding Caption}" />
+                <TextBlock x:Name="Kind" Text="{Binding Type}" Width="96" VerticalAlignment="Center" FontWeight="SemiBold" />
+                <ComboBox DockPanel.Dock="Right" Width="144" Height="32" Margin="8,0,0,0"
+                          Visibility="{Binding Mixed, Converter={StaticResource VisibleIf}}"
+                          IsEnabled="{Binding IsChecked, ElementName=Include}" AutomationProperties.Name="Что проверить"
+                          SelectedIndex="{Binding Choice, Mode=TwoWay}" SelectionChanged="Input_Changed">
+                    <ComboBoxItem Content="Выберите…" />
+                    <ComboBoxItem Content="Только видео" />
+                    <ComboBoxItem Content="Плейлист" />
+                </ComboBox>
+                <TextBlock Style="{StaticResource Small}" Text="{Binding Caption}" ToolTip="{Binding Caption}"
+                           TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Valid}" Value="False">
+                    <Setter TargetName="Kind" Property="Foreground" Value="{DynamicResource Error}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type local:BatchRow}">
+            <DockPanel>
+                <TextBlock Text="{Binding Number}" Width="40" Style="{StaticResource Small}" />
+                <CheckBox x:Name="Pick" Width="26" IsChecked="{Binding Selected}" VerticalAlignment="Center" Click="Select_Click"
+                          IsEnabled="{Binding Available}" AutomationProperties.Name="{Binding Title}" />
+                <TextBlock Text="{Binding Type}" Width="96" Style="{StaticResource Small}" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0"
+                            Visibility="{Binding Group, Converter={StaticResource VisibleIf}}">
+                    <Button Content="Выбрать все" Padding="10,0" Height="32" Tag="All" Click="Group_Click" />
+                    <Button Content="Снять" Style="{StaticResource Quiet}" Click="Group_Click" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock x:Name="Title" FontWeight="SemiBold" Text="{Binding Title}" ToolTip="{Binding Title}"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="Note" Text="{Binding Status}" Style="{StaticResource Small}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                </StackPanel>
+            </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Available}" Value="False">
+                    <Setter TargetName="Pick" Property="Visibility" Value="Hidden" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Group}" Value="True">
+                    <Setter TargetName="Title" Property="TextWrapping" Value="Wrap" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Error}" Value="True">
+                    <Setter TargetName="Note" Property="Foreground" Value="{DynamicResource Error}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+    <DockPanel KeyboardNavigation.TabNavigation="Cycle" Background="{DynamicResource Canvas}">
+        <Border DockPanel.Dock="Bottom" Padding="20,12" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0"
+                KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="1">
+            <StackPanel>
+                <Grid x:Name="Settings" Visibility="Collapsed" Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*" />
+                        <ColumnDefinition Width="3*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,12,0">
+                        <TextBlock Text="Профиль загрузки" FontWeight="SemiBold" Margin="0,0,0,5" />
+                        <ComboBox x:Name="Profiles" DisplayMemberPath="Name" AutomationProperties.Name="Профиль загрузки"
+                                  ToolTip="{Binding SelectedItem.Description, RelativeSource={RelativeSource Self}}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="Корневая папка" FontWeight="SemiBold" Margin="0,0,0,5" />
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="Выбрать…" Click="Browse_Click" Margin="8,0,0,0" Padding="10,0" />
+                            <TextBox x:Name="RootFolder" Tag="Путь к папке" AutomationProperties.Name="Корневая папка"
+                                     ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        </DockPanel>
+                    </StackPanel>
+                </Grid>
+                <TextBlock x:Name="Warning" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,9"
+                           Foreground="{DynamicResource Error}" AutomationProperties.LiveSetting="Polite" />
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="Action" Click="Action_Click" Content="Проверить" Margin="8,0,0,0"
+                            Style="{StaticResource PrimaryButton}" MinWidth="118" IsEnabled="False" />
+                    <Button DockPanel.Dock="Right" x:Name="Dismiss" Click="Dismiss_Click" Content="Закрыть" />
+                    <Button DockPanel.Dock="Right" x:Name="Edit" Visibility="Collapsed" Click="Edit_Click"
+                            Content="К ссылкам" Margin="0,0,8,0" />
+                    <TextBlock x:Name="Summary" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" Margin="0,0,5,0" />
+                </DockPanel>
+            </StackPanel>
+        </Border>
+        <DockPanel Margin="20,16,20,10" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
+            <StackPanel DockPanel.Dock="Top">
+                <DockPanel>
+                    <TextBlock x:Name="Totals" DockPanel.Dock="Right" Style="{StaticResource Small}" Margin="8,0,0,0" />
+                    <TextBlock x:Name="Heading" Text="Список ссылок" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
+                </DockPanel>
+                <TextBlock x:Name="Hint" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,4,0,10" />
+                <TextBox x:Name="Links" AcceptsReturn="True" Height="106" Padding="10,6" VerticalContentAlignment="Top"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Margin="0,0,0,10"
+                         Tag="Вставьте ссылки YouTube, по одной в строке" AutomationProperties.Name="Ссылки YouTube" />
+                <ProgressBar x:Name="Busy" Height="3" Margin="0,0,0,6" Visibility="Collapsed"
+                             Foreground="{DynamicResource Primary}" Background="{DynamicResource Soft}" />
+            </StackPanel>
+            <ListBox x:Name="Entries" AutomationProperties.Name="Строки списка" PreviewKeyDown="Entries_KeyDown">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource Selectable}">
+                        <Setter Property="Background" Value="{DynamicResource Soft}" />
+                        <Setter Property="Padding" Value="11,8" />
+                    </Style>
+                </ListBox.ItemContainerStyle>
+            </ListBox>
+        </DockPanel>
+    </DockPanel>
+</Window>

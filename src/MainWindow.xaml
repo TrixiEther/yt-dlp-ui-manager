@@ -227,6 +227,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -252,10 +253,13 @@
                     <Button x:Name="VideoOnly" Content="Только видео" Click="Add_Click" Padding="12,0" />
                     <Button x:Name="WholePlaylist" Content="Весь плейлист" Click="Add_Click" Padding="12,0" Margin="8,0,0,0" />
                 </StackPanel>
-                <TextBlock x:Name="LinkHint" Grid.Row="1" Grid.ColumnSpan="2" Margin="1,6,0,0" Visibility="Collapsed"
+                <Button x:Name="BatchButton" Grid.Column="2" Margin="8,0,0,0" Padding="12,0" Content="Список"
+                        AutomationProperties.Name="Добавить несколько ссылок" ToolTip="Добавить несколько ссылок, по одной в строке"
+                        IsEnabled="{Binding IsEnabled, ElementName=ChannelInput}" Click="Batch_Click" />
+                <TextBlock x:Name="LinkHint" Grid.Row="1" Grid.ColumnSpan="3" Margin="1,6,0,0" Visibility="Collapsed"
                            Style="{StaticResource Small}" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                <CheckBox x:Name="ScanOnAdd" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                <CheckBox x:Name="ScanOnAdd" Grid.Row="1" Grid.ColumnSpan="3" Visibility="Collapsed"
                           Content="При добавлении выбрать папку для автопоиска" FontSize="13" Margin="0,6,0,0" HorizontalAlignment="Left"
                           ToolTip="Поиск по ID после индексации. Добавление в историю только после подтверждения." />
             </Grid>

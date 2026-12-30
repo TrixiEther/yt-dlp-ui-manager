@@ -29,6 +29,15 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(playlist, StringC
                             {"id":"Video_00001","title":"Свет далёких галактик","uploader":"Физика","duration":1220}]}
                 """);
             return 0;
+        case "PLoverlap":
+            Console.WriteLine("""
+                {"_type":"playlist","id":"PLoverlap","title":"Космос","uploader":"Мир науки",
+                 "entries":[{"id":"Video_00002","title":"Звёзды и туманности"},
+                            {"id":"Single_0001","title":"Сияние"},
+                            {"id":"Video_00004","title":"Ожидается","live_status":"is_upcoming"},
+                            {"id":"Video_00005","title":"Солнце"}]}
+                """);
+            return 0;
         case "PLmissing":
             Console.Error.WriteLine("ERROR: Unexpected details " + args[^1]);
             return 1;
