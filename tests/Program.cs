@@ -73,6 +73,7 @@ static partial class Program
         Reject<IOException>(() => YtDlp.CompletedFile(output, folder), "Wrong destination");
         File.Delete(path);
         CheckStore(root, page);
+        CheckDirectPlaylists(root);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         CollectionChecks.Run(root);
         ProfileChecks.Run(root);
@@ -107,7 +108,11 @@ static partial class Program
                 if (args.Contains("--offline"))
                 {
                     await CheckLinkInput(root, page);
-                    if (args.Contains("--video-fixture")) await CheckSingleDownloads(root);
+                    if (args.Contains("--video-fixture"))
+                    {
+                        await CheckSingleDownloads(root);
+                        await CheckPlaylistWindow(root);
+                    }
                     await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");
                     new Preferences([page.Channel], page.Channel.Id, folder, Appearance.Dark).Save(legacyFile);
@@ -331,10 +336,10 @@ static partial class Program
                     {
                         // Replay the last three additions against an older snapshot, in this test database only.
                         var owner = tracked.Watches().Single(w => w.Playlist == null);
-                        var items = tracked.Search(owner.Channel.Id, null, "", 5000).Rows;
+                        var items = tracked.Search(owner.Source.Id, null, "", 5000).Rows;
                         tracked.Unfollow(owner.Id);
                         var now = DateTimeOffset.UtcNow;
-                        long id = tracked.Follow(owner.Channel.Id, null, now);
+                        long id = tracked.Follow(owner.Source.Id, null, now);
                         tracked.ConfigureWatch(id, 60, false, now);
                         var replay = tracked.Watches().Single(w => w.Id == id);
                         tracked.ApplyCheck(replay, new(items.Skip(3).ToArray(), true), now.AddHours(-1), default);
@@ -757,10 +762,7 @@ static partial class Program
             Check(ui.ChannelTitle.Text == "Обзор" && ui.Status.Text.Contains("Обновить") && ui.Videos.Items.Count == 0,
                   "Unopened playlist offers an explicit refresh");
             Paste("youtu.be/0123456789A?list=PLmissing&index=22");
-            Click(ui.WholePlaylist);
-            Check(field.Text == "https://www.youtube.com/playlist?list=PLmissing" && ui.LinkHint.Text.Contains("нет в каталоге")
-                  && ui.ChannelTitle.Text == "Обзор", "Missing playlist keeps just the chosen canonical URL");
-            Snapshot(ui, root, "link-missing");
+            Check(ui.WholePlaylist.IsVisible && ui.ChannelTitle.Text == "Обзор", "Unknown playlist waits for explicit action");
             Check(db.Jobs().Count == 0 && db.Watches().Count == 0 && db.Channels().Count == 1, "Link navigation is read-only");
         }
         finally { ui.Close(); }

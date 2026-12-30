@@ -19,9 +19,9 @@ public partial class RuleWindow : Window
     {
         this.store = store;
         this.watch = watch;
-        var list = store.Profiles(new(watch.Channel.Id, watch.Playlist?.Id ?? ""));
+        var list = store.Profiles(new(watch.Source.Id, watch.Playlist?.Id ?? ""));
         profiles = list.Items;
-        sample = store.Search(watch.Channel.Id, watch.Playlist?.Id, "", 30).Rows;
+        sample = store.Search(watch.Source.Id, watch.Playlist?.Id, "", 30).Rows;
         InitializeComponent();
         new WindowTheme(this).Apply(theme);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);

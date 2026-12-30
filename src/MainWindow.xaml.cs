@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     string? completedPath;
 
     Channel? SelectedChannel => Channels.SelectedItem as Channel;
+    CatalogSource? SelectedSource => (CatalogSource?)SelectedChannel ?? currentPlaylist?.Source;
+    bool HasCatalog => channels.Count > 0 || directPlaylists.Count > 0;
     Video? SelectedVideo => Videos.SelectedItem as Video;
 
     public MainWindow() : this(Preferences.DefaultFile, enableTray: true) { }
@@ -66,6 +68,8 @@ public partial class MainWindow : Window
             ThemeLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             Branding.Height = compact ? 48 : 84;
             Mascot.Width = Mascot.Height = compact ? 40 : 64;
+            AllVideosButton.Height = DirectButton.Height = NewsButton.Height = DownloadsButton.Height = compact ? 30 : 40;
+            ChannelsHeader.Margin = compact ? new(22, 7, 22, 5) : new(22, 16, 22, 12);
         };
         Channels.ItemsSource = channels;
         Videos.ItemsSource = videos;
@@ -110,10 +114,12 @@ public partial class MainWindow : Window
             store.Initialize(settings.Channels ?? []);
             log.Write(Area.Storage, Activity.Ready);
             foreach (var channel in store.Channels()) channels.Add(channel);
+            ReloadDirectPlaylists();
             storageReady = true;
-            var selected = settings.SelectedId == "*" ? null :
+            var direct = directPlaylists.FirstOrDefault(p => p.Source!.Id == settings.SelectedId);
+            var selected = settings.SelectedId == "*" || direct != null ? null :
                 channels.FirstOrDefault(c => c.Id == settings.SelectedId) ?? channels.FirstOrDefault();
-            SelectChannel(selected);
+            SelectChannel(selected, playlist: direct);
             if (settings.Channels != null) Save();
         }
         catch (Exception ex)
@@ -153,7 +159,7 @@ public partial class MainWindow : Window
             log.Write(Area.Engine, Activity.Ready);
             EngineLabel.Text = "yt-dlp  " + version;
             EngineDot.SetResourceReference(Shape.FillProperty, "Ink");
-            SetStatus("Вставьте ссылку на видео или канал.");
+            SetStatus("Вставьте ссылку на видео, плейлист или канал.");
         }, cancellable: false, area: Area.Engine);
         if (engine == null)
         {
@@ -174,7 +180,7 @@ public partial class MainWindow : Window
             var incomplete = store.IncompleteChannels();
             foreach (var channel in channels.Where(c => incomplete.Contains(c.Id)).ToArray())
                 _ = indexer.EnqueueAsync(channel);
-            if (channels.Count == 0) ChannelInput.Focus();
+            if (!HasCatalog) ChannelInput.Focus();
             else SetStatus("Локальный каталог открыт.");
         }
         if (!closeAfterCancel && !closed)
@@ -252,27 +258,28 @@ public partial class MainWindow : Window
     void Save()
     {
         if (!storageReady) return;
-        try { new Preferences(null, SelectedChannel?.Id ?? "*", Folder.Text.Trim(), theme.Choice, KeepInTray.IsChecked == true).Save(settingsFile); }
+        try { new Preferences(null, SelectedSource?.Id ?? "*", Folder.Text.Trim(), theme.Choice, KeepInTray.IsChecked == true).Save(settingsFile); }
         catch (Exception ex) { log.Error(Area.Storage, ex); SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
     }
 
-    void SelectChannel(Channel? channel, bool feed = false, string? videoId = null, Playlist? playlist = null)
+    void SelectChannel(Channel? channel, bool feed = false, string? videoId = null, Playlist? playlist = null,
+        bool directList = false)
     {
         showingNews = feed;
-        ShowLibrary();
         updatingChannels = true;
         Channels.SelectedItem = channel;
         if (channel != null) Channels.ScrollIntoView(channel);
         updatingChannels = false;
         ChannelCount.Text = channels.Count.ToString();
         NoChannels.Visibility = channels.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Welcome.Visibility = channels.Count == 0 && !feed ? Visibility.Visible : Visibility.Collapsed;
-        Catalog.Visibility = channels.Count == 0 && !feed ? Visibility.Collapsed : Visibility.Visible;
-        AllVideosButton.SetResourceReference(BackgroundProperty, channel == null && !feed ? "Soft" : "Sidebar");
+        bool showCatalog = HasCatalog || feed;
+        Welcome.Visibility = showCatalog ? Visibility.Collapsed : Visibility.Visible;
+        Catalog.Visibility = showCatalog ? Visibility.Visible : Visibility.Collapsed;
         UnreadOnly.Visibility = ReadAll.Visibility = CheckFeed.Visibility = SubscriptionsButton.Visibility =
             feed ? Visibility.Visible : Visibility.Collapsed;
         ChannelTabs.Visibility = channel == null ? Visibility.Collapsed : Visibility.Visible;
-        ShowSection(playlist != null, playlist, videoId);
+        ShowSection(playlist != null || directList, playlist, videoId);
+        ShowLibrary();
     }
 
     void ShowSection(bool playlists, Playlist? playlist = null, string? videoId = null)
@@ -283,8 +290,11 @@ public partial class MainWindow : Window
         VideosTab.IsChecked = !playlists;
         PlaylistsTab.IsChecked = playlists;
         PlaylistBack.Visibility = playlist != null ? Visibility.Visible : Visibility.Collapsed;
-        ChannelTitle.Text = showingNews ? "Новые видео" : playlist?.Title ?? SelectedChannel?.Name ?? "Все видео";
-        SearchBox.Tag = listingPlaylists ? "Поиск плейлистов" : "Поиск по названию или автору";
+        ChannelTitle.Text = showingNews ? "Новые видео" : playlist?.Title ?? SelectedChannel?.Name ??
+            (listingPlaylists ? "Плейлисты" : "Все видео");
+        UpdateDirectDetails();
+        SearchBox.Tag = listingPlaylists ? (SelectedChannel == null ? "Поиск по названию или владельцу" : "Поиск плейлистов")
+            : "Поиск по названию или автору";
         SearchBox.Text = videoId ?? "";
         exactVideoSearch = videoId != null;
         searchDelay.Stop();
@@ -322,19 +332,20 @@ public partial class MainWindow : Window
         try
         {
             var query = SearchBox.Text.Trim();
-            var channel = SelectedChannel;
+            var channel = SelectedSource;
             int total;
             PlaylistList.Visibility = listingPlaylists ? Visibility.Visible : Visibility.Collapsed;
             Videos.Visibility = listingPlaylists ? Visibility.Collapsed : Visibility.Visible;
             RefreshButton.Visibility = channel != null ? Visibility.Visible : Visibility.Collapsed;
             var previousIds = preserve ? Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet() : [];
             var oldCount = videos.Count;
-            if (listingPlaylists && channel != null)
+            if (listingPlaylists)
             {
                 rendering = true;
                 videos.Clear();
-                var lists = store.Playlists(channel.Id).Where(p =>
-                    p.Title.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+                var lists = (channel == null ? directPlaylists : store.Playlists(channel.Id)).Where(p =>
+                    p.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    p.Source?.Owner?.Contains(query, StringComparison.OrdinalIgnoreCase) == true).ToList();
                 total = lists.Count;
                 PlaylistList.ItemsSource = lists;
                 if (lists.Count != 0 && !preserve) PlaylistList.ScrollIntoView(lists[0]);
@@ -382,6 +393,7 @@ public partial class MainWindow : Window
             EmptyPage.Text = total > 0 ? "" : query.Length > 0 ? "Ничего не найдено. Измените запрос."
                 : showingNews ? FeedHint()
                 : !listingPlaylists && HideSaved.IsChecked == true ? "Нет видео без отметки о скачивании. Снимите фильтр «Не скачано»."
+                : listingPlaylists && channel == null ? "Добавьте плейлист по ссылке."
                 : listingPlaylists ? store.State(channel!.Id).HasPlaylists ? "У канала нет публичных плейлистов." : "Список плейлистов ещё не загружен."
                 : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
             UpdateControls();
@@ -445,7 +457,8 @@ public partial class MainWindow : Window
         AddButton.IsEnabled = ready && inputLink != null;
         ProfileBar.IsEnabled = BrowseButton.IsEnabled = Folder.IsEnabled = ready;
         MoreButton.IsEnabled = ready && filtering == null && !searchDelay.IsEnabled;
-        AllVideosButton.IsEnabled = ready && channels.Count > 0;
+        AllVideosButton.IsEnabled = ready && HasCatalog;
+        DirectButton.IsEnabled = ready;
         ChannelTabs.IsEnabled = PlaylistList.IsEnabled = PlaylistBack.IsEnabled = SearchBox.IsEnabled = ready;
         RefreshButton.IsEnabled = ready && engine != null;
         CollectionBar.IsEnabled = ScanOnAdd.IsEnabled = ready;
@@ -513,6 +526,12 @@ public partial class MainWindow : Window
 
     async void PlaylistsTab_Click(object sender, RoutedEventArgs e)
     {
+        if (sender == DirectButton || currentPlaylist?.Source != null)
+        {
+            SelectChannel(null, directList: true);
+            SetStatus("Плейлисты, добавленные по ссылке. Выберите плейлист, чтобы открыть его видео.");
+            return;
+        }
         if (SelectedChannel is not { } channel) return;
         ShowSection(true);
         SetStatus("Выберите плейлист, чтобы открыть его видео.");
@@ -522,7 +541,13 @@ public partial class MainWindow : Window
 
     async void OpenPlaylist_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: Playlist playlist } || SelectedChannel is not { } channel) return;
+        if (sender is not Button { DataContext: Playlist playlist }) return;
+        if (playlist.Source != null)
+        {
+            OpenDirect(playlist);
+            return;
+        }
+        if (SelectedChannel is not { } channel) return;
         ShowSection(true, playlist);
         if (playlist.Count == null && engine == null) SetStatus("Для первого открытия плейлиста нужен yt-dlp.", true);
         else if (playlist.Count == null) await RefreshPlaylistAsync(channel, playlist);
@@ -531,13 +556,19 @@ public partial class MainWindow : Window
 
     async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedChannel is not { } channel) return;
         if (!listingPlaylists && CurrentWatch is { } watch && monitor != null)
         {
             CheckNow(watch.Id);
-            if (currentPlaylist == null && indexer?.Contains(channel.Id) != true) await RefreshPlaylistsAsync(channel);
+            if (currentPlaylist == null && SelectedChannel is { } owner && indexer?.Contains(owner.Id) != true)
+                await RefreshPlaylistsAsync(owner);
             return;
         }
+        if (currentPlaylist is { Source: not null } direct)
+        {
+            await FetchDirectAsync(direct.Id, adding: false);
+            return;
+        }
+        if (SelectedChannel is not { } channel) return;
         if (currentPlaylist != null) await RefreshPlaylistAsync(channel, currentPlaylist);
         else if (listingPlaylists) await RefreshPlaylistsAsync(channel);
         else await LoadChannelAsync(channel.Url, false);
@@ -612,7 +643,7 @@ public partial class MainWindow : Window
             $"Убрать «{channel.Name}» и его плейлисты из каталога? Ожидающие автозагрузки отменятся. Скачанные файлы останутся на диске.",
             "Убрать канал", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         indexer?.Cancel(channel.Id);
-        foreach (var watch in watches.Where(w => w.Channel.Id == channel.Id)) monitor?.Cancel(watch.Id);
+        foreach (var watch in watches.Where(w => w.Source.Id == channel.Id)) monitor?.Cancel(watch.Id);
         try { store.Remove(channel.Id); }
         catch (Exception ex) { SetStatus(ex.Message, true); return; }
         CancelFolderScan(channel.Id);

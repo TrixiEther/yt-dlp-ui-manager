@@ -4,25 +4,25 @@ using System.Text.Json;
 
 namespace YtDlpManager;
 
-internal sealed record Watch(long Id, Channel Channel, Playlist? Playlist, int Minutes, bool Notify,
+internal sealed record Watch(long Id, CatalogSource Source, Playlist? Playlist, int Minutes, bool Notify,
     DateTimeOffset? LastSuccess, DateTimeOffset? LastFull, DateTimeOffset NextCheck, int Failures, string? Error)
 {
     public static readonly int[] Intervals = [15, 30, 60, 180, 360, 720, 1440];
     public static readonly string[] Choices = ["15 минут", "30 минут", "1 час", "3 часа", "6 часов", "12 часов", "24 часа"];
     public int IntervalIndex => Array.IndexOf(Intervals, Minutes);
-    public string Name => Playlist?.Title ?? Channel.Name;
+    public string Name => Playlist?.Title ?? Source.Name;
     public bool Checking { get; init; }
     public DownloadRule? Rule { get; init; }
     public int Waiting { get; init; }
     public bool Automatic => Rule?.Enabled == true;
     public string AutomationText => Automatic ? Rule!.Schedule.Summary + $"  ·  Резерв {Rule.Schedule.ReserveGiB} ГиБ"
         + (Waiting > 0 ? $"  ·  Ждут очереди — {Waiting}" : "") : "Автозагрузка выключена";
-    public string Kind => Playlist == null ? "Канал" : "Плейлист  ·  " + Channel.Name;
+    public string Kind => Playlist == null ? "Канал" : Source is PlaylistSource { Owner: null } ? "Плейлист" : "Плейлист  ·  " + Source.Name;
     public string Timing => Checking ? "Идёт проверка…" : (LastSuccess is { } time ? $"Проверено {time.ToLocalTime():dd.MM HH:mm}" : "Первая проверка ещё не завершена")
         + $"    ·    Следующая {NextCheck.ToLocalTime():dd.MM HH:mm}";
 }
 
-internal sealed record ScanResult(IReadOnlyList<Video> Videos, bool Complete, Channel? Channel = null);
+internal sealed record ScanResult(IReadOnlyList<Video> Videos, bool Complete, Channel? Channel = null, Playlist? DirectPlaylist = null);
 internal sealed record CheckResult(int Added, int Alerts, string? Title, bool Baseline);
 
 internal sealed partial class CatalogStore
@@ -55,10 +55,10 @@ internal sealed partial class CatalogStore
     {
         using var db = Open();
         using var cmd = Command(db, """
-            SELECT w.Id,c.Id,c.Name,c.Avatar,p.Id,p.Title,p.Thumbnail,
+            SELECT w.Id,c.Id,NULLIF(c.Name,''),c.Avatar,p.Id,p.Title,p.Thumbnail,
                 w.Minutes,w.Notify,w.LastSuccess,w.LastFull,w.NextCheck,w.Failures,w.Error,w.RuleJson,
-                (SELECT COUNT(*) FROM AutoPending WHERE WatchId=w.Id)
-            FROM Watches w JOIN Channels c ON c.Id=w.ChannelId
+                (SELECT COUNT(*) FROM AutoPending WHERE WatchId=w.Id),c.DirectId,c.OwnerId
+            FROM Watches w JOIN Sources c ON c.Id=w.ChannelId
             LEFT JOIN Playlists p ON p.ChannelId=c.Id AND p.Id=w.PlaylistId
             WHERE w.PlaylistId='' OR p.Id IS NOT NULL ORDER BY w.Id
             """);
@@ -66,8 +66,10 @@ internal sealed partial class CatalogStore
         List<Watch> result = [];
         while (r.Read())
         {
-            result.Add(new Watch(r.GetInt64(0), new(r.GetString(1), r.GetString(2), r[3] as string),
-                r.IsDBNull(4) ? null : new(r.GetString(4), r.GetString(5), r[6] as string),
+            var direct = r.IsDBNull(16) ? null : new PlaylistSource(r.GetString(16), r[2] as string, r[17] as string);
+            CatalogSource source = direct is null ? new Channel(r.GetString(1), r.GetString(2), r[3] as string) : direct;
+            result.Add(new Watch(r.GetInt64(0), source,
+                r.IsDBNull(4) ? null : new(r.GetString(4), r.GetString(5), r[6] as string) { Source = direct },
                 r.GetInt32(7), r.GetBoolean(8), r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)),
                 r.IsDBNull(10) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(10)),
                 DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(11)), r.GetInt32(12), r[13] as string)
@@ -84,7 +86,8 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var cmd = Command(db, """
             INSERT INTO Watches(ChannelId,PlaylistId,NextCheck)
-            SELECT $c,$p,$now WHERE $p='' OR EXISTS(SELECT 1 FROM Playlists WHERE ChannelId=$c AND Id=$p)
+            SELECT $c,$p,$now WHERE ($p='' AND EXISTS(SELECT 1 FROM Channels WHERE Id=$c))
+                OR EXISTS(SELECT 1 FROM Playlists WHERE ChannelId=$c AND Id=$p)
             ON CONFLICT(ChannelId,PlaylistId) DO UPDATE SET PlaylistId=excluded.PlaylistId RETURNING Id
             """, ("$c", channelId), ("$p", playlistId ?? ""), ("$now", now.ToUnixTimeSeconds()));
         return cmd.ExecuteScalar() is long id ? id : throw new InvalidOperationException("Плейлист отсутствует в каталоге.");
@@ -148,24 +151,25 @@ internal sealed partial class CatalogStore
             notify = row.GetBoolean(1);
             rule = row.IsDBNull(2) ? null : JsonSerializer.Deserialize<DownloadRule>(row.GetString(2));
         }
-        var channel = scan.Channel ?? watch.Channel;
-        if (channel.Id != watch.Channel.Id || !scan.Complete && (baseline || watch.Playlist != null))
+        var channel = scan.Channel ?? watch.Source;
+        if (channel.Id != watch.Source.Id || !scan.Complete && (baseline || watch.Playlist != null))
             throw new InvalidDataException("Проверка источника не завершена.");
-        if (scan.Videos.Count == 0)
+        if (scan.Videos.Count == 0 && watch.Playlist == null)
+            throw new InvalidDataException("Получен пустой ответ. Предыдущий список сохранён.");
+        var playlist = watch.Playlist;
+        if (watch.Source is PlaylistSource direct)
         {
-            using var previous = Command(tx, """
-                SELECT 1 FROM VideoLinks WHERE ChannelId=$c AND PlaylistId IS $p LIMIT 1
-                """, ("$c", channel.Id), ("$p", watch.Playlist?.Id));
-            if (watch.Playlist == null || previous.ExecuteScalar() != null)
-                throw new InvalidDataException("Получен пустой ответ. Предыдущий список сохранён.");
+            if (scan.DirectPlaylist?.Id != direct.PlaylistId)
+                throw new InvalidDataException("Сменился ID плейлиста.");
+            playlist = WriteDirectPlaylist(tx, scan);
         }
-        if (scan.Channel != null) UpsertChannel(tx, channel);
-        WriteVideos(tx, channel, watch.Playlist, scan.Videos, scan.Complete, token);
+        if (scan.Channel != null) UpsertChannel(tx, scan.Channel);
+        WriteVideos(tx, channel, playlist, scan.Videos, scan.Complete, token);
         if (!scan.Complete)
-            Execute(tx, "UPDATE Channels SET Complete=1 WHERE Id=$id", ("$id", channel.Id));
+            Execute(tx, "UPDATE Sources SET Complete=1 WHERE Id=$id", ("$id", channel.Id));
 
         var timestamp = now.ToUnixTimeSeconds();
-        string label = watch.Playlist == null ? channel.Name : channel.Name + " / " + watch.Playlist.Title;
+        string label = playlist == null ? channel.Name : channel.Name + " / " + playlist.Title;
         int added = 0, alerts = 0;
         string? title = null;
         using var seen = Command(tx, "INSERT OR IGNORE INTO WatchSeen VALUES($watch,$video)",

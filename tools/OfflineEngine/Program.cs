@@ -13,6 +13,32 @@ if (args.Length > 0 && args[^1] == "--version")
     return 0;
 }
 
+const string playlist = "https://www.youtube.com/playlist?list=";
+if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(playlist, StringComparison.Ordinal)
+    && args.Count(a => a.StartsWith("https://", StringComparison.Ordinal)) == 1
+    && args.Contains("--flat-playlist") && args.Contains("--ignore-config") && args.Contains("--abort-on-error")
+    && args.Contains("-J") && args.Contains("--simulate"))
+{
+    switch (args[^1][playlist.Length..])
+    {
+        case "PLdirect":
+            Console.WriteLine("""
+                {"_type":"playlist","id":"PLdirect","title":"Путешествие к звёздам","uploader":"Мир науки",
+                 "entries":[{"id":"Video_00002","title":"Звёзды и туманности","channel":"Открытый космос","duration":606},
+                            null,{"id":"Video_00003","title":"[Deleted video]"},
+                            {"id":"Video_00001","title":"Свет далёких галактик","uploader":"Физика","duration":1220}]}
+                """);
+            return 0;
+        case "PLmissing":
+            Console.Error.WriteLine("ERROR: Unexpected details " + args[^1]);
+            return 1;
+        case "PLpartial":
+            Console.WriteLine("""{"id":"PLpartial","title":"Обрыв","entries":[{"id":"Video_00001","title":"Часть"}]}""");
+            Console.Error.WriteLine("WARNING: Incomplete data received");
+            return 0;
+    }
+}
+
 const string watch = "https://www.youtube.com/watch?v=";
 if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComparison.Ordinal)
     && args.Count(a => a.StartsWith("https://", StringComparison.Ordinal)) == 1

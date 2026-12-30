@@ -17,7 +17,7 @@ public partial class MainWindow
     bool started, showingNews, exitRequested;
     WindowState restoreState;
     CheckBox KeepInTray => Subscriptions.Keep;
-    Watch? CurrentWatch => watches.Find(w => w.Channel.Id == SelectedChannel?.Id && w.Playlist?.Id == currentPlaylist?.Id);
+    Watch? CurrentWatch => watches.Find(w => w.Source.Id == SelectedSource?.Id && w.Playlist?.Id == currentPlaylist?.Id);
     internal Task ChecksIdle => monitor?.Idle ?? Task.CompletedTask;
     internal event Action? NotificationShown;
 
@@ -106,9 +106,14 @@ public partial class MainWindow
     void Checked(Watch watch, CheckResult result)
     {
         if (closed || exitRequested) return;
-        IndexChanged(watch.Channel.Id);
-        if (watch.Playlist == null) ScheduleFolderScan(watch.Channel.Id);
-        if (currentPlaylist?.Id == watch.Playlist?.Id && currentPlaylist != null && SelectedChannel?.Id == watch.Channel.Id)
+        if (watch.Source is PlaylistSource)
+        {
+            ReloadDirectPlaylists();
+            if (SelectedSource == null) RenderCatalog(preserve: true);
+        }
+        else IndexChanged(watch.Source.Id);
+        if (watch.Playlist == null) ScheduleFolderScan(watch.Source.Id);
+        if (currentPlaylist?.Id == watch.Playlist?.Id && currentPlaylist != null && SelectedSource?.Id == watch.Source.Id)
             RenderCatalog(preserve: true);
         string info = result.Baseline ? "Первый список сохранён. Уведомления придут только о новых видео."
             : result.Added == 0 ? "Новых видео нет." : $"Новых видео — {result.Added}.";
@@ -133,7 +138,7 @@ public partial class MainWindow
         UnreadBadge.Visibility = unread == 0 ? Visibility.Collapsed : Visibility.Visible;
         ReadAll.IsEnabled = unread != 0;
         SubscriptionsButton.Content = $"Подписки  {watches.Count}";
-        FollowButton.Visibility = SelectedChannel != null && !listingPlaylists ? Visibility.Visible : Visibility.Collapsed;
+        FollowButton.Visibility = SelectedSource != null && !listingPlaylists ? Visibility.Visible : Visibility.Collapsed;
         FollowLabel.Text = current == null ? "Отслеживать" : "Отслеживается";
         Bell.Text = current == null ? "\uEA8F" : "\uE73E";
         FollowButton.SetResourceReference(BackgroundProperty, current == null ? "Canvas" : "Soft");
@@ -162,11 +167,11 @@ public partial class MainWindow
 
     void Follow_Click(object sender, RoutedEventArgs e)
     {
-        if (SelectedChannel == null || listingPlaylists) return;
+        if (SelectedSource == null || listingPlaylists) return;
         if (CurrentWatch != null) { ShowSubscriptions(); return; }
         try
         {
-            long id = store.Follow(SelectedChannel.Id, currentPlaylist?.Id, DateTimeOffset.UtcNow);
+            long id = store.Follow(SelectedSource.Id, currentPlaylist?.Id, DateTimeOffset.UtcNow);
             RefreshTracking();
             SetStatus(monitor == null ? "Подписка сохранена. Для проверки нужен yt-dlp."
                 : "Отслеживание включено. Первая проверка пройдёт без уведомлений.");
@@ -194,8 +199,9 @@ public partial class MainWindow
             switch (action)
             {
                 case "open":
-                    SelectChannel(channels.Single(c => c.Id == watch.Channel.Id));
-                    if (watch.Playlist != null) ShowSection(true, watch.Playlist);
+                    if (watch.Source is PlaylistSource direct)
+                        OpenDirect(directPlaylists.Single(p => p.Id == direct.PlaylistId));
+                    else SelectChannel(channels.Single(c => c.Id == watch.Source.Id), playlist: watch.Playlist);
                     break;
                 case "check":
                     CheckNow(watch.Id);
@@ -240,6 +246,7 @@ public partial class MainWindow
         Subscriptions.Visibility = Visibility.Visible;
         NewsButton.SetResourceReference(BackgroundProperty, "Soft");
         AllVideosButton.SetResourceReference(BackgroundProperty, "Sidebar");
+        DirectButton.SetResourceReference(BackgroundProperty, "Sidebar");
         DownloadsButton.SetResourceReference(BackgroundProperty, "Sidebar");
         RefreshTracking();
         Subscriptions.Note.Text = monitor == null ? "Для проверки нужен yt-dlp." : "";

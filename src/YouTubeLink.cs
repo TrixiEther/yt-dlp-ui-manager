@@ -75,7 +75,7 @@ public static partial class YouTube
         else return video == null && list == null ? ParseChannel(parts) : null;
 
         if (list != null && (!PlaylistId.IsMatch(list) || list.StartsWith("--", StringComparison.Ordinal))) return null;
-        var playlist = list == null ? null : new YouTubeLink(LinkKind.Playlist, list, Site + "playlist?list=" + list);
+        var playlist = list == null ? null : new YouTubeLink(LinkKind.Playlist, list, PlaylistUrl(list));
         if (video == null) return playlist;
         return VideoId.IsMatch(video) ? new(kind, video, WatchUrl(video), playlist) : null;
     }

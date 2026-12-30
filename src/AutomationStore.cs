@@ -73,7 +73,7 @@ internal sealed partial class CatalogStore
     public int QueueCandidates(Watch watch)
     {
         if (watch.Waiting == 0 || watch.Rule is not { Enabled: true } rule) return 0;
-        var profiles = Profiles(new(watch.Channel.Id, watch.Playlist?.Id ?? ""));
+        var profiles = Profiles(new(watch.Source.Id, watch.Playlist?.Id ?? ""));
         var profile = rule.ProfileId == null ? profiles.Effective :
             profiles.Items.Find(p => p.Id == rule.ProfileId) ?? throw new InvalidOperationException("Выберите профиль автозагрузки.");
         profile.Arguments();
@@ -103,7 +103,7 @@ internal sealed partial class CatalogStore
             Execute(tx, "DELETE FROM AutoPending WHERE VideoId=$v", ("$v", video.Id));
             using var known = Command(tx, "SELECT 1 FROM Downloads WHERE VideoId=$v LIMIT 1", ("$v", video.Id));
             if (known.ExecuteScalar() != null || !rule.Matches(video)) continue;
-            InsertJob(tx, video, root, watch.Channel, watch.Playlist, snapshot);
+            InsertJob(tx, video, root, watch.Source, watch.Playlist, snapshot);
             Execute(tx, "INSERT INTO AutoJobs(JobId,WatchId,ScheduleJson) VALUES(last_insert_rowid(),$w,$s)",
                 ("$w", watch.Id), ("$s", schedule));
             added++;

@@ -6,16 +6,23 @@ using System.Text.RegularExpressions;
 
 namespace YtDlpManager;
 
-public sealed record Channel(string Id, string Name, string? Avatar = null)
+public abstract record CatalogSource(string Id, string Name);
+
+public sealed record Channel(string Id, string Name, string? Avatar = null) : CatalogSource(Id, Name)
 {
     [JsonIgnore] public string Url => $"https://www.youtube.com/channel/{Id}/videos";
     [JsonIgnore] public string Initial => StringInfo.GetNextTextElement(Name).ToUpperInvariant();
 }
 
+internal sealed record PlaylistSource(string PlaylistId, string? Owner, string? OwnerId)
+    : CatalogSource("playlist:" + PlaylistId, Owner ?? "Плейлисты");
+
 public sealed record Playlist(string Id, string Title, string? Thumbnail, int? Count = null)
 {
-    public string Url => $"https://www.youtube.com/playlist?list={Id}";
-    public string Summary => Count is null ? "Открыть плейлист" : $"{Count} видео";
+    internal PlaylistSource? Source { get; init; }
+    public string Url => YouTube.PlaylistUrl(Id);
+    public string Summary => Count is null ? "Открыть плейлист" :
+        Source?.Owner is { } owner ? $"{Count} видео  ·  {owner}" : $"{Count} видео";
 }
 
 public sealed record Video(string Id, string Title, long? Seconds, string? Thumbnail, long? Views, string? LiveStatus, string? Author = null)
@@ -55,6 +62,10 @@ public static partial class YouTube
     internal static string WatchUrl(string id) => VideoId.IsMatch(id)
         ? Site + "watch?v=" + id
         : throw new ArgumentException("Некорректный ID видео.");
+
+    internal static string PlaylistUrl(string id) => PlaylistId.IsMatch(id) && !id.StartsWith("--", StringComparison.Ordinal)
+        ? Site + "playlist?list=" + id
+        : throw new ArgumentException("Некорректный ID плейлиста.");
 
     public static string ChannelUrl(string input) =>
         ParseLink(input) is { Kind: LinkKind.Channel } channel ? channel.Url :
@@ -120,6 +131,40 @@ public static partial class YouTube
         catch (JsonException)
         {
             throw new InvalidDataException("Не удалось прочитать данные видео. Повторите запрос.");
+        }
+    }
+
+    internal static ScanResult ParseDirectPlaylist(string json, string expectedId)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || Text(root, "_type") is not (null or "playlist") ||
+                Text(root, "id") != expectedId || !PlaylistId.IsMatch(expectedId))
+                throw new InvalidDataException("yt-dlp не подтвердил ID выбранного плейлиста.");
+            if (Text(root, "availability") is "private" or "needs_auth" or "subscriber_only" or "premium_only")
+                throw new EngineException(Problem.Access);
+            var title = Text(root, "title")?.Trim();
+            if (string.IsNullOrEmpty(title)) throw new InvalidDataException("Не удалось получить название плейлиста.");
+
+            var entries = Entries(root);
+            var videos = entries.EnumerateArray()
+                .Where(e => e.ValueKind == JsonValueKind.Object && Text(e, "availability") is not ("needs_auth" or "subscriber_only"))
+                .Select(ParseVideo).OfType<Video>().DistinctBy(v => v.Id).ToList();
+            if (entries.GetArrayLength() > 0 && videos.Count == 0)
+                throw new InvalidDataException("В плейлисте нет доступных видео. Локальные данные сохранены.");
+            var owner = Text(root, "channel")?.Trim();
+            if (string.IsNullOrEmpty(owner)) owner = Text(root, "uploader")?.Trim();
+            var ownerId = Text(root, "channel_id") ?? Text(root, "uploader_id");
+            var source = new PlaylistSource(expectedId, string.IsNullOrEmpty(owner) ? null : owner,
+                ownerId != null && IsChannelId(ownerId) ? ownerId : null);
+            var playlist = new Playlist(expectedId, title, Thumbnail(root), videos.Count) { Source = source };
+            return new(videos, true, DirectPlaylist: playlist);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("Не удалось прочитать данные плейлиста. Повторите запрос.");
         }
     }
 

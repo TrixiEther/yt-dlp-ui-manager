@@ -115,15 +115,21 @@ internal sealed partial class CatalogStore
         ORDER BY State='Completed', Id DESC
         """, ("$id", id));
 
-    static (string Name, string Folder) Destination(SqliteTransaction tx, Video video, string root, Channel? channel, Playlist? playlist)
+    static (string Name, string Folder) Destination(SqliteTransaction tx, Video video, string root, CatalogSource? channel, Playlist? playlist)
     {
-        var (ownerId, ownerName) = channel is null ? ResolveChannel(tx, video.Id, video.Author) : (channel.Id, channel.Name);
+        var (ownerId, ownerName) = channel switch
+        {
+            null => ResolveChannel(tx, video.Id, video.Author),
+            PlaylistSource { Owner: null } list => ("playlists", list.Name),
+            PlaylistSource list => (list.OwnerId ?? "author:" + list.Owner, list.Name),
+            _ => (channel.Id, channel.Name)
+        };
         var channelDir = DirectoryName(tx, "", ownerId, ownerName);
         var playlistDir = playlist == null ? null : DirectoryName(tx, ownerId, playlist.Id, playlist.Title);
         return (ownerName, DownloadPaths.Folder(root, channelDir, playlistDir));
     }
 
-    public DownloadJob PreviewJob(Video video, string root, Channel? channel, Playlist? playlist)
+    public DownloadJob PreviewJob(Video video, string root, CatalogSource? channel, Playlist? playlist)
     {
         root = DownloadPaths.Root(root);
         using var db = Open();
@@ -135,7 +141,7 @@ internal sealed partial class CatalogStore
             DownloadState.Queued, DateTimeOffset.UtcNow, null, null, null, null, false);
     }
 
-    public (int Added, int Skipped) Enqueue(IEnumerable<Video> videos, string root, Channel? channel, Playlist? playlist,
+    public (int Added, int Skipped) Enqueue(IEnumerable<Video> videos, string root, CatalogSource? channel, Playlist? playlist,
         DownloadProfile? profile = null)
     {
         root = DownloadPaths.Root(root);
@@ -155,7 +161,7 @@ internal sealed partial class CatalogStore
         return (added, skipped);
     }
 
-    static void InsertJob(SqliteTransaction tx, Video video, string root, Channel? channel, Playlist? playlist, string snapshot)
+    static void InsertJob(SqliteTransaction tx, Video video, string root, CatalogSource? channel, Playlist? playlist, string snapshot)
     {
         var (ownerName, folder) = Destination(tx, video, root, channel, playlist);
         Execute(tx, """
