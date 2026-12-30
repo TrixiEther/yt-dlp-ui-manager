@@ -150,7 +150,7 @@ public partial class MainWindow
         DownloadButton.IsEnabled = operation == null && filtering == null && !searchDelay.IsEnabled &&
             (existing || (queue != null && Videos.SelectedItems.Cast<Video>().Any(v => v.CanDownload)));
         Destination.Text = existing ? job!.Location : video == null ? "" :
-            $"→  {SelectedChannel?.Name ?? (count > 1 ? "Канал автора" : video.Author ?? "Канал автора")}  /  {currentPlaylist?.Title ?? "Без плейлиста"}";
+            $"→  {SelectedSource?.Name ?? (count > 1 ? "Канал автора" : video.Author ?? "Канал автора")}  /  {currentPlaylist?.Title ?? "Без плейлиста"}";
     }
 
     void Download_Click(object sender, RoutedEventArgs e)
@@ -172,7 +172,7 @@ public partial class MainWindow
             var chosen = Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet();
             var root = DownloadPaths.Root(Folder.Text);
             var profile = oneTimeProfile == null ? ActiveProfile : oneTimeProfile with { Name = "Разовые настройки" };
-            var (added, skipped) = store.Enqueue(videos.Where(v => chosen.Contains(v.Id)), root, SelectedChannel, currentPlaylist, profile);
+            var (added, skipped) = store.Enqueue(videos.Where(v => chosen.Contains(v.Id)), root, SelectedSource, currentPlaylist, profile);
             if (added > 0 && oneTimeProfile != null) LoadProfiles();
             Folder.Text = root;
             Save();
@@ -202,7 +202,8 @@ public partial class MainWindow
         Transfers.Visibility = Visibility.Collapsed;
         LibraryPane.Visibility = LibraryFooter.Visibility = Visibility.Visible;
         DownloadsButton.SetResourceReference(BackgroundProperty, "Sidebar");
-        AllVideosButton.SetResourceReference(BackgroundProperty, SelectedChannel == null && !showingNews ? "Soft" : "Sidebar");
+        AllVideosButton.SetResourceReference(BackgroundProperty, SelectedChannel == null && !ShowingDirect && !showingNews ? "Soft" : "Sidebar");
+        DirectButton.SetResourceReference(BackgroundProperty, ShowingDirect ? "Soft" : "Sidebar");
     }
 
     void ShowDownloads(bool history, long? jobId = null)
@@ -212,6 +213,7 @@ public partial class MainWindow
         LibraryPane.Visibility = LibraryFooter.Visibility = Visibility.Collapsed;
         Transfers.Visibility = Visibility.Visible;
         DownloadsButton.SetResourceReference(BackgroundProperty, "Soft");
+        DirectButton.SetResourceReference(BackgroundProperty, "Sidebar");
         AllVideosButton.SetResourceReference(BackgroundProperty, "Sidebar");
         Transfers.Select(history, jobId);
         NotifyDownloads(queue == null ? "Обработчик очереди недоступен."

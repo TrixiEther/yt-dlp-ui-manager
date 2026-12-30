@@ -63,6 +63,22 @@ public sealed class YtDlp
         return YouTube.ParseSingleVideo(json, videoId);
     }
 
+    internal async Task<ScanResult> ReadPlaylistAsync(string id, CancellationToken token)
+    {
+        string json;
+        try
+        {
+            json = await MetadataAsync(["--flat-playlist", "--abort-on-error", "--simulate", "-J", "--",
+                YouTube.PlaylistUrl(id)], token).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex is not EngineException)
+        {
+            throw new InvalidOperationException("Не удалось получить плейлист. Проверьте ссылку и доступность плейлиста.");
+        }
+        token.ThrowIfCancellationRequested();
+        return YouTube.ParseDirectPlaylist(json, id);
+    }
+
     public async Task<Page> ReadPageAsync(string channelUrl, CancellationToken token)
     {
         var url = YouTube.ChannelUrl(channelUrl);

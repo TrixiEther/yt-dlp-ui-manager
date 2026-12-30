@@ -41,6 +41,15 @@
                         <TextBlock Text="Все видео" />
                     </StackPanel>
                 </Button>
+                <Button x:Name="DirectButton" DockPanel.Dock="Top" Margin="13,6,13,0" Click="PlaylistsTab_Click"
+                        BorderBrush="{DynamicResource Line}" Background="{DynamicResource Sidebar}" Visibility="Collapsed"
+                        AutomationProperties.Name="Плейлисты по ссылке" ToolTip="Плейлисты, добавленные по ссылке">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE90B;" Style="{StaticResource Symbol}" Margin="0,0,9,0" />
+                        <TextBlock Text="Плейлисты" />
+                        <TextBlock x:Name="DirectCount" Foreground="{DynamicResource Muted}" />
+                    </StackPanel>
+                </Button>
                 <Button x:Name="NewsButton" DockPanel.Dock="Top" Margin="13,6,13,0" Click="News_Click"
                         BorderBrush="{DynamicResource Line}" Background="{DynamicResource Sidebar}" AutomationProperties.Name="Новые видео">
                     <StackPanel Orientation="Horizontal">
@@ -67,7 +76,7 @@
                     <TextBlock x:Name="MiniSpeed" Style="{StaticResource Small}" FontSize="12" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                 </StackPanel>
-                <DockPanel DockPanel.Dock="Top" Margin="22,16,22,12">
+                <DockPanel x:Name="ChannelsHeader" DockPanel.Dock="Top" Margin="22,16,22,12">
                     <Border DockPanel.Dock="Right" Background="{DynamicResource Soft}" CornerRadius="7" Padding="7,2">
                         <TextBlock x:Name="ChannelCount" Text="0" FontSize="12" Foreground="{DynamicResource Muted}" FontWeight="SemiBold" />
                     </Border>
@@ -273,11 +282,11 @@
                             <TextBlock x:Name="FollowLabel" Text="Отслеживать" />
                         </StackPanel>
                     </Button>
-                    <Grid Margin="0,0,14,0">
+                    <Grid Margin="0,0,14,0" HorizontalAlignment="Left">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" MaxWidth="330" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" MaxWidth="330" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Button x:Name="PlaylistBack" Visibility="Collapsed" Style="{StaticResource Quiet}" Click="PlaylistsTab_Click"
                                 Padding="6,0" Margin="0,0,5,0" ToolTip="Вернуться к плейлистам" AutomationProperties.Name="Назад к плейлистам">
@@ -324,6 +333,9 @@
                     </Grid>
                 </DockPanel>
                 <DockPanel x:Name="CollectionBar" DockPanel.Dock="Top" Margin="12,0,18,10">
+                    <Button DockPanel.Dock="Right" x:Name="RemoveDirect" Click="RemoveDirect_Click"
+                            Height="32" Padding="10,0" FontSize="13" Margin="12,0,0,0" Visibility="Collapsed"
+                            Content="Убрать из каталога" ToolTip="Убрать плейлист, оставив скачанные файлы на диске" />
                     <Button DockPanel.Dock="Right" x:Name="CollectionButton" Click="Collection_Click"
                             Height="32" Padding="10,0" FontSize="13" Margin="12,0,0,0"
                             ToolTip="Привязать папку, найти видео на диске и проверить совпадения">
@@ -336,20 +348,24 @@
                               VerticalAlignment="Center" Margin="0,0,18,0" Visibility="Collapsed" />
                     <CheckBox DockPanel.Dock="Right" x:Name="HideSaved" Content="Не скачано" Click="Filter_Click"
                               VerticalAlignment="Center" FontSize="13" ToolTip="Показать видео без завершённой загрузки или импорта в истории" />
-                    <StackPanel x:Name="ChannelProgress" VerticalAlignment="Center" Margin="0,0,18,0"
-                                ToolTip="По истории всех видео канала, без повторов из плейлистов">
-                        <TextBlock x:Name="CollectionSummary" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis"
+                    <Grid>
+                        <TextBlock x:Name="DirectOwner" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,12,0" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                        <ProgressBar x:Name="SavedProgress" Height="4" Margin="0,6,0,0" BorderThickness="0"
-                                     Foreground="{DynamicResource Primary}" Background="{DynamicResource Soft}" />
-                    </StackPanel>
+                        <StackPanel x:Name="ChannelProgress" VerticalAlignment="Center" Margin="0,0,18,0"
+                                    ToolTip="По истории всех видео канала, без повторов из плейлистов">
+                            <TextBlock x:Name="CollectionSummary" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                            <ProgressBar x:Name="SavedProgress" Height="4" Margin="0,6,0,0" BorderThickness="0"
+                                         Foreground="{DynamicResource Primary}" Background="{DynamicResource Soft}" />
+                        </StackPanel>
+                    </Grid>
                 </DockPanel>
                 <Button DockPanel.Dock="Bottom" x:Name="MoreButton" Style="{StaticResource Quiet}" Margin="0,5,0,9"
                         Click="More_Click" Content="Показать ещё 30  ↓" Visibility="Collapsed" HorizontalAlignment="Center" />
                 <Grid>
                     <TextBlock x:Name="EmptyPage" HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{DynamicResource Muted}" TextWrapping="Wrap" MaxWidth="440" TextAlignment="Center" />
-                    <ListBox x:Name="PlaylistList" AutomationProperties.Name="Плейлисты канала" Visibility="Collapsed">
+                    <ListBox x:Name="PlaylistList" AutomationProperties.Name="Плейлисты" Visibility="Collapsed">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
                                 <Setter Property="Focusable" Value="False" />
@@ -396,7 +412,8 @@
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" TextTrimming="CharacterEllipsis"
                                                        TextWrapping="Wrap" MaxHeight="43" />
-                                            <TextBlock Text="{Binding Summary}" FontWeight="Normal" Style="{StaticResource Small}" Margin="0,9,0,0" />
+                                            <TextBlock Text="{Binding Summary}" FontWeight="Normal" Style="{StaticResource Small}" Margin="0,9,0,0"
+                                                       TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </DockPanel>
                                 </Button>
@@ -532,8 +549,8 @@
                 </Canvas>
                 <TextBlock Text="Начните со ссылки" FontSize="23" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,7" />
                 <TextBlock Foreground="{DynamicResource Muted}" FontSize="14" TextAlignment="Center" TextWrapping="Wrap">
-                    Вставьте ссылку на видео или укажите @имя канала и нажмите Enter.<LineBreak />
-                    Для разовой загрузки добавлять канал не нужно.
+                    Вставьте ссылку на видео, плейлист или канал и нажмите Enter.<LineBreak />
+                    Видео и публичные плейлисты можно открыть без добавления канала.
                 </TextBlock>
             </StackPanel>
         </Grid>

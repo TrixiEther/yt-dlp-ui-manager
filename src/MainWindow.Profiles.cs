@@ -10,7 +10,7 @@ public partial class MainWindow
         public override string ToString() => Caption;
     }
 
-    ProfileScope Scope => new(SelectedChannel?.Id ?? "", currentPlaylist?.Id ?? "");
+    ProfileScope Scope => new(SelectedSource?.Id ?? "", currentPlaylist?.Id ?? "");
     DownloadProfile? oneTimeProfile;
     bool updatingProfiles;
     DownloadProfile? ActiveProfile => (ProfilePicker.SelectedItem as ProfileOption)?.Profile;
@@ -27,7 +27,7 @@ public partial class MainWindow
             if (once != null) options.Add(new(once, "Один раз · " + once.Name));
             if (saved.Inherited is { } inherited)
             {
-                string parent = scope.PlaylistId == "" ? "Общий" : "Как у канала";
+                string parent = scope.PlaylistId == "" || SelectedSource is PlaylistSource ? "Общий" : "Как у канала";
                 options.Add(new(inherited, parent + " · " + inherited.Name, true));
             }
             options.AddRange(saved.Items.Select(p => new ProfileOption(p, p.Name)));
@@ -69,7 +69,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    preview = store.PreviewJob(first, Folder.Text, SelectedChannel, currentPlaylist);
+                    preview = store.PreviewJob(first, Folder.Text, SelectedSource, currentPlaylist);
                     note = selected.Count == 1 ? first.Title : "Первое доступное видео в подборке · " + first.Title;
                 }
                 catch (ArgumentException ex) { note = ex.Message; }

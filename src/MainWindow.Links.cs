@@ -20,7 +20,7 @@ public partial class MainWindow
         (AddLabel.Text, AddSymbol.Text) = inputLink?.Kind switch
         {
             LinkKind.Channel => ("Добавить канал", "\uE710"),
-            LinkKind.Playlist => ("Найти в каталоге", "\uE721"),
+            LinkKind.Playlist => ("Открыть плейлист", "\uE8FD"),
             null => ("Продолжить", "\uE72A"),
             _ => ("Открыть видео", "\uE768")
         };
@@ -104,17 +104,20 @@ public partial class MainWindow
         {
             if (link.Kind == LinkKind.Playlist)
             {
-                if (store.FindPlaylist(link.Id) is not { } found ||
-                    channels.FirstOrDefault(c => c.Id == found.ChannelId) is not { } channel)
+                if (store.FindPlaylist(link.Id) is not { } found)
                 {
-                    ShowLinkHint("Плейлиста пока нет в каталоге. Добавьте канал или обновите его плейлисты.");
+                    await FetchDirectAsync(link.Id, adding: true);
                     return;
                 }
                 HideSaved.IsChecked = false;
-                SelectChannel(channel, playlist: found.Playlist);
-                SetStatus(found.Playlist.Count == null
-                    ? "Чтобы получить видео этого плейлиста, нажмите «Обновить»."
-                    : "Плейлист открыт из локального каталога.");
+                if (found.Playlist.Source != null) OpenDirect(found.Playlist);
+                else
+                {
+                    SelectChannel(channels.Single(c => c.Id == found.ChannelId), playlist: found.Playlist);
+                    SetStatus(found.Playlist.Count == null
+                        ? "Чтобы получить видео этого плейлиста, нажмите «Обновить»."
+                        : "Плейлист открыт из локального каталога.");
+                }
             }
             else
             {

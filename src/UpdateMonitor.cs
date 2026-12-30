@@ -21,7 +21,9 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
 
     public static ScanSource YouTubeScan(CatalogStore store, YtDlp engine) => async (watch, full, token) =>
     {
-        Channel channel = watch.Channel;
+        if (watch.Source is PlaylistSource direct)
+            return await engine.ReadPlaylistAsync(direct.PlaylistId, token);
+        var channel = (Channel)watch.Source;
         if (watch.Playlist == null)
         {
             var page = await engine.ReadPageAsync(channel.Url, token);

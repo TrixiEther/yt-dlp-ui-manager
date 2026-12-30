@@ -41,7 +41,7 @@ static class AutomationChecks
         {
             sql.Open();
             using var cmd = sql.CreateCommand();
-            cmd.CommandText = """
+            cmd.CommandText = Program.RestoreV6 + """
                 DROP TABLE NetworkRetry;
                 DROP INDEX QueuedDownloads;
                 DROP INDEX FeedUnread;

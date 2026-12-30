@@ -37,9 +37,10 @@ static class CollectionChecks
         {
             c.Open();
             using var cmd = c.CreateCommand();
-            cmd.CommandText = "DROP TABLE ChannelFolders; PRAGMA user_version=6;";
+            cmd.CommandText = Program.RestoreV6 + "DROP TABLE ChannelFolders;";
             cmd.ExecuteNonQuery();
         }
+        SqliteConnection.ClearAllPools();
         db.Initialize([]);
         Check(db.ChannelFolders().Count == 0 && db.CollectionStats()[channel.Id] == new ChannelStats(227, 0),
             "Existing catalog migration, unique channel totals without playlist guests");

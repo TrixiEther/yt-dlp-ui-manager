@@ -85,6 +85,7 @@ static class ProfileChecks
             sql.Open();
             using var create = sql.CreateCommand();
             create.CommandText = """
+                CREATE TABLE Channels(Id TEXT PRIMARY KEY,Name TEXT,Avatar TEXT);
                 CREATE TABLE Downloads(Id INTEGER,VideoId TEXT,Title TEXT,Thumbnail TEXT,Channel TEXT,Playlist TEXT,Root TEXT,
                     Folder TEXT,State TEXT,Created INTEGER,Ended INTEGER,FilePath TEXT,Bytes INTEGER,Error TEXT,Imported INTEGER);
                 INSERT INTO Downloads VALUES(1,'abcdefghijk','Видео',NULL,'Канал',NULL,'root','dest','Queued',0,NULL,NULL,NULL,NULL,0);

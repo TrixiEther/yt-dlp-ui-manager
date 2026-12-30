@@ -58,7 +58,7 @@ internal sealed partial class CatalogStore
         using var tx = db.BeginTransaction();
         using var version = Command(tx, "PRAGMA user_version;");
         var current = (long)version.ExecuteScalar()!;
-        if (current > 6) throw new InvalidDataException("Каталог создан более новой версией приложения.");
+        if (current > 7) throw new InvalidDataException("Каталог создан более новой версией приложения.");
         if (current == 0)
         {
             Execute(tx, """
@@ -86,7 +86,6 @@ internal sealed partial class CatalogStore
                 CREATE INDEX LinkedVideos ON VideoLinks(VideoId);
                 PRAGMA user_version=1;
                 """);
-            foreach (var channel in legacy) UpsertChannel(tx, channel);
         }
         if (current < 2) CreateDownloads(tx);
         if (current < 3) CreateProfiles(tx);
@@ -101,10 +100,21 @@ internal sealed partial class CatalogStore
             CREATE INDEX FeedUnread ON News(Unread,Added);
             PRAGMA user_version=6;
             """);
-        // Optional per-channel settings. Older 0.8 installations can still read this catalog.
+        // SQLite retargets the existing foreign keys (including ChannelFolders) on rename.
+        // Legacy ChannelId columns identify a source, never the author of a playlist video.
+        if (current < 7) Execute(tx, """
+            ALTER TABLE Channels RENAME TO Sources;
+            ALTER TABLE Sources ADD COLUMN DirectId TEXT;
+            ALTER TABLE Sources ADD COLUMN OwnerId TEXT;
+            CREATE UNIQUE INDEX DirectIdIndex ON Sources(DirectId) WHERE DirectId IS NOT NULL;
+            CREATE VIEW Channels AS SELECT rowid AS rowid,* FROM Sources WHERE DirectId IS NULL;
+            PRAGMA user_version=7;
+            """);
+        if (current == 0)
+            foreach (var channel in legacy) UpsertChannel(tx, channel);
         Execute(tx, """
             CREATE TABLE IF NOT EXISTS ChannelFolders(
-                ChannelId TEXT PRIMARY KEY REFERENCES Channels(Id) ON DELETE CASCADE,
+                ChannelId TEXT PRIMARY KEY REFERENCES Sources(Id) ON DELETE CASCADE,
                 Directory TEXT NOT NULL, AutoScan INTEGER NOT NULL CHECK(AutoScan IN (0,1))
             )
             """);
@@ -142,8 +152,8 @@ internal sealed partial class CatalogStore
 
     static void UpsertChannel(SqliteTransaction db, Channel channel) =>
         Execute(db, """
-            INSERT INTO Channels(Id,Name,Avatar) VALUES($id,$name,$avatar)
-            ON CONFLICT(Id) DO UPDATE SET Name=excluded.Name, Avatar=COALESCE(excluded.Avatar,Channels.Avatar)
+            INSERT INTO Sources(Id,Name,Avatar) VALUES($id,$name,$avatar)
+            ON CONFLICT(Id) DO UPDATE SET Name=excluded.Name, Avatar=COALESCE(excluded.Avatar,Sources.Avatar)
             """, ("$id", channel.Id), ("$name", channel.Name), ("$avatar", channel.Avatar));
 
     public void Remove(string channelId)
@@ -151,7 +161,7 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var tx = db.BeginTransaction();
         Execute(tx, "DELETE FROM ProfileSelections WHERE ChannelId=$id", ("$id", channelId));
-        Execute(tx, "DELETE FROM Channels WHERE Id=$id", ("$id", channelId));
+        Execute(tx, "DELETE FROM Sources WHERE Id=$id", ("$id", channelId));
         Execute(tx, "DELETE FROM News WHERE NOT EXISTS (SELECT 1 FROM NewsSources WHERE VideoId=News.VideoId)");
         RemoveOrphans(tx);
         tx.Commit();
@@ -174,29 +184,60 @@ internal sealed partial class CatalogStore
         SELECT p.Id, p.Title, p.Thumbnail,
             CASE WHEN p.Updated IS NOT NULL THEN
                 (SELECT COUNT(*) FROM VideoLinks WHERE ChannelId=p.ChannelId AND PlaylistId=p.Id) END,
-            p.ChannelId
-        FROM Playlists p
+            p.ChannelId,s.DirectId,NULLIF(s.Name,''),s.OwnerId
+        FROM Playlists p JOIN Sources s ON s.Id=p.ChannelId
         """;
 
     static Playlist ReadPlaylist(SqliteDataReader r) =>
-        new(r.GetString(0), r.GetString(1), r[2] as string, r.IsDBNull(3) ? null : r.GetInt32(3));
+        new(r.GetString(0), r.GetString(1), r[2] as string, r.IsDBNull(3) ? null : r.GetInt32(3))
+        {
+            Source = r.IsDBNull(5) ? null : new(r.GetString(5), r[6] as string, r[7] as string)
+        };
 
     public (string ChannelId, Playlist Playlist)? FindPlaylist(string id)
     {
         using var db = Open();
-        using var command = Command(db, PlaylistQuery + " WHERE p.Id=$id ORDER BY p.Updated DESC, p.ChannelId LIMIT 1", ("$id", id));
+        using var command = Command(db, PlaylistQuery +
+            " WHERE p.Id=$id ORDER BY s.DirectId IS NULL, p.Updated DESC, p.ChannelId LIMIT 1", ("$id", id));
         using var r = command.ExecuteReader();
         return r.Read() ? (r.GetString(4), ReadPlaylist(r)) : null;
     }
 
-    public List<Playlist> Playlists(string channelId)
+    public List<Playlist> Playlists(string? channelId)
     {
         using var db = Open();
-        using var command = Command(db, PlaylistQuery + " WHERE p.ChannelId=$id ORDER BY p.Position", ("$id", channelId));
+        using var command = channelId == null
+            ? Command(db, PlaylistQuery + " WHERE s.DirectId=p.Id ORDER BY s.rowid DESC")
+            : Command(db, PlaylistQuery + " WHERE p.ChannelId=$id ORDER BY p.Position", ("$id", channelId));
         using var r = command.ExecuteReader();
         var result = new List<Playlist>();
         while (r.Read()) result.Add(ReadPlaylist(r));
         return result;
+    }
+
+    public void SaveDirectPlaylist(ScanResult scan, CancellationToken token)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        var playlist = WriteDirectPlaylist(tx, scan);
+        WriteVideos(tx, playlist.Source!, playlist, scan.Videos, true, token);
+        tx.Commit();
+    }
+
+    static Playlist WriteDirectPlaylist(SqliteTransaction tx, ScanResult scan)
+    {
+        if (!scan.Complete || scan.DirectPlaylist is not { Source: { } source } playlist || source.PlaylistId != playlist.Id)
+            throw new InvalidDataException("Проверка плейлиста не завершена.");
+        Execute(tx, """
+            INSERT INTO Sources(Id,Name,DirectId,OwnerId) VALUES($source,$owner,$id,$ownerId)
+            ON CONFLICT(Id) DO UPDATE SET Name=COALESCE(NULLIF(excluded.Name,''),Sources.Name),
+                OwnerId=COALESCE(excluded.OwnerId,Sources.OwnerId);
+            INSERT INTO Playlists(ChannelId,Id,Title,Thumbnail,Position) VALUES($source,$id,$title,$image,0)
+            ON CONFLICT(ChannelId,Id) DO UPDATE SET Title=excluded.Title,
+                Thumbnail=COALESCE(excluded.Thumbnail,Playlists.Thumbnail)
+            """, ("$source", source.Id), ("$owner", source.Owner ?? ""), ("$ownerId", source.OwnerId),
+            ("$id", playlist.Id), ("$title", playlist.Title), ("$image", playlist.Thumbnail));
+        return playlist;
     }
 
     public void SavePlaylists(string channelId, IReadOnlyList<Playlist> playlists, CancellationToken token)
@@ -220,7 +261,7 @@ internal sealed partial class CatalogStore
             (SELECT 1 FROM Watches w WHERE w.ChannelId=$id AND w.PlaylistId=Playlists.Id)
             """, ("$id", channelId));
         if (removed.ExecuteNonQuery() > 0) RemoveOrphans(tx);
-        Execute(tx, "UPDATE Channels SET PlaylistsUpdated=unixepoch() WHERE Id=$id", ("$id", channelId));
+        Execute(tx, "UPDATE Sources SET PlaylistsUpdated=unixepoch() WHERE Id=$id", ("$id", channelId));
         token.ThrowIfCancellationRequested();
         tx.Commit();
     }
@@ -242,10 +283,17 @@ internal sealed partial class CatalogStore
         tx.Commit();
     }
 
-    static void WriteVideos(SqliteTransaction db, Channel channel, Playlist? playlist,
+    static void WriteVideos(SqliteTransaction db, CatalogSource channel, Playlist? playlist,
         IReadOnlyList<Video> videos, bool complete, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (playlist != null && videos.Count == 0)
+        {
+            using var previous = Command(db, "SELECT 1 FROM VideoLinks WHERE ChannelId=$c AND PlaylistId=$p LIMIT 1",
+                ("$c", channel.Id), ("$p", playlist.Id));
+            if (previous.ExecuteScalar() != null)
+                throw new InvalidDataException("Получен пустой ответ. Предыдущий список сохранён.");
+        }
         // A partial page only writes new positions before the current head of the list.
         long position = 0;
         if (complete)
@@ -297,7 +345,7 @@ internal sealed partial class CatalogStore
         }
 
         if (playlist == null)
-            Execute(db, "UPDATE Channels SET Updated=unixepoch(),Complete=$complete WHERE Id=$channel",
+            Execute(db, "UPDATE Sources SET Updated=unixepoch(),Complete=$complete WHERE Id=$channel",
                 ("$complete", complete), ("$channel", channel.Id));
         else
             Execute(db, "UPDATE Playlists SET Updated=unixepoch() WHERE ChannelId=$channel AND Id=$playlist",
