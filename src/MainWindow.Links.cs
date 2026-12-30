@@ -17,8 +17,13 @@ public partial class MainWindow
         LinkChoices.Visibility = choice ? Visibility.Visible : Visibility.Collapsed;
         AddButton.Visibility = choice ? Visibility.Collapsed : Visibility.Visible;
         AddButton.IsEnabled = ChannelInput.IsEnabled && inputLink != null;
-        AddLabel.Text = channel ? "Добавить канал" : inputLink == null ? "Продолжить" : "Найти в каталоге";
-        AddSymbol.Text = channel ? "\uE710" : inputLink == null ? "\uE72A" : "\uE721";
+        (AddLabel.Text, AddSymbol.Text) = inputLink?.Kind switch
+        {
+            LinkKind.Channel => ("Добавить канал", "\uE710"),
+            LinkKind.Playlist => ("Найти в каталоге", "\uE721"),
+            null => ("Продолжить", "\uE72A"),
+            _ => ("Открыть видео", "\uE768")
+        };
         ScanOnAdd.Visibility = channel ? Visibility.Visible : Visibility.Collapsed;
         if (!channel) ScanOnAdd.IsChecked = false;
 
@@ -28,7 +33,7 @@ public partial class MainWindow
             null when ChannelInput.Text.Trim().Any(char.IsWhiteSpace) => "Введите одну ссылку или @имя без пробелов.",
             null => "Проверьте ссылку YouTube или введите @имя канала.",
             { Kind: LinkKind.Channel } => "",
-            { Playlist: not null } => "В ссылке есть видео и плейлист. Что найти в каталоге?",
+            { Playlist: not null } => "В ссылке есть видео и плейлист. Что открыть?",
             { Kind: LinkKind.Playlist } => $"Плейлист  ·  {inputLink.Id}",
             { Kind: LinkKind.Shorts } => $"Shorts  ·  {inputLink.Id}",
             { Kind: LinkKind.Live } => $"Трансляция  ·  {inputLink.Id}",
@@ -91,7 +96,7 @@ public partial class MainWindow
             return;
         }
 
-        // A confirmed choice only navigates the local catalog. Never enqueue or subscribe here.
+        // Drop the alternate destination and tracking parameters before any lookup.
         ChannelInput.Text = link.Url;
         ChannelInput.SelectAll();
         ChannelInput.Focus();
@@ -113,9 +118,10 @@ public partial class MainWindow
             }
             else
             {
+                if (ShowLinkedJob(link.Id)) return;
                 if (!store.ContainsVideo(link.Id))
                 {
-                    ShowLinkHint("Видео пока нет в каталоге. Добавьте канал или обновите список видео.");
+                    await OpenSingleVideoAsync(link.Id);
                     return;
                 }
                 HideSaved.IsChecked = false;
@@ -127,7 +133,59 @@ public partial class MainWindow
         catch (Exception ex)
         {
             log.Error(Area.Catalog, ex);
-            ShowLinkHint("Не удалось открыть локальный каталог. Повторите попытку.", true);
+            ShowLinkHint("Не удалось открыть ссылку. Повторите попытку.", true);
         }
+    }
+
+    bool ShowLinkedJob(string id, bool added = false)
+    {
+        if (!byVideo.TryGetValue(id, out var job)) return false;
+        ChannelInput.Clear();
+        ShowDownloads(!job.Active, job.Id);
+        string message = added ? "Видео добавлено в очередь."
+            : job.Active ? "Это видео уже в очереди."
+            : job.Retryable ? "Предыдущая попытка не завершена. Для новой загрузки нажмите «Повторить»."
+            : "Видео уже есть в истории. Повторная загрузка не запущена.";
+        NotifyDownloads(message + (job.Active && queue?.Paused == true ? " Очередь на паузе." : ""));
+        return true;
+    }
+
+    async Task OpenSingleVideoAsync(string id)
+    {
+        if (engine == null || queue == null)
+        {
+            ShowLinkHint("Очередь недоступна. Проверьте установку yt-dlp и перезапустите приложение.", true);
+            return;
+        }
+
+        ShowLibrary();
+        SingleVideo? item = null;
+        await RunAsync("Получаем сведения о видео…", async token =>
+        {
+            var result = await engine.ReadSingleAsync(id, token);
+            token.ThrowIfCancellationRequested();
+            item = result;
+        });
+        if (closed || closeAfterCancel) return;
+        if (item == null)
+        {
+            ChannelInput.Focus();
+            return;
+        }
+        if (ShowLinkedJob(id)) return;
+
+        var once = oneTimeProfile is { } profile ? profile with { Name = "Разовые настройки" } : null;
+        var dialog = new SingleVideoWindow(store, item, Folder.Text, once ?? ActiveProfile, thumbnails, theme.Choice)
+            { Owner = this };
+        if (dialog.ShowDialog() != true)
+        {
+            SetStatus("Добавление видео отменено.");
+            ChannelInput.Focus();
+            return;
+        }
+        if (dialog.Added && dialog.SelectedProfile == once) LoadProfiles();
+        SyncDownloads();
+        queue.Wake();
+        ShowLinkedJob(id, dialog.Added);
     }
 }

@@ -34,7 +34,7 @@ public partial class DownloadPanel : UserControl
             NowTitle.Text = current.Title;
             Report(new Transfer("Подготовка загрузки…", null));
         }
-        Render();
+        Render((Rows.SelectedItem as DownloadJob)?.Id);
     }
 
     internal void Report(Transfer transfer)
@@ -44,25 +44,28 @@ public partial class DownloadPanel : UserControl
         Progress.Value = transfer.Percent ?? 0;
     }
 
-    internal void Select(bool history)
+    internal void Select(bool history, long? jobId = null)
     {
         HistoryTab.IsChecked = history;
         QueueTab.IsChecked = !history;
-        Render();
+        Render(jobId);
+        if (Rows.SelectedItem is DownloadJob selected) Rows.ScrollIntoView(selected);
     }
 
-    void Render()
+    void Render(long? jobId = null)
     {
         bool history = HistoryTab.IsChecked == true;
         var rows = history ? jobs.Where(j => !j.Active).OrderByDescending(j => j.Ended).ThenByDescending(j => j.Id)
             : jobs.Where(j => j.Active).OrderByDescending(j => j.State == DownloadState.Running)
                 .ThenBy(j => j.Schedule != null).ThenBy(j => j.Id);
-        Rows.ItemsSource = rows.ToList();
+        var visible = rows.ToList();
+        Rows.ItemsSource = visible;
+        if (jobId != null) Rows.SelectedItem = visible.Find(j => j.Id == jobId);
         Empty.Visibility = Rows.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyIcon.Text = history ? "\uE81C" : "\uE896";
         EmptyTitle.Text = history ? "История пока пуста" : "Очередь пуста";
         EmptyHint.Text = history ? "Здесь появятся результаты загрузок. Ранее сохранённые видео можно найти по ID в имени файла."
-            : "Выберите видео в каталоге. Чтобы добавить несколько сразу, используйте Ctrl или Shift.";
+            : "Вставьте ссылку на видео в поле сверху или выберите ролики в каталоге.";
     }
 
     void Action_Click(object sender, RoutedEventArgs e)

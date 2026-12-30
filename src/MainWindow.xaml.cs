@@ -153,7 +153,7 @@ public partial class MainWindow : Window
             log.Write(Area.Engine, Activity.Ready);
             EngineLabel.Text = "yt-dlp  " + version;
             EngineDot.SetResourceReference(Shape.FillProperty, "Ink");
-            SetStatus("Выберите канал и видео для загрузки.");
+            SetStatus("Вставьте ссылку на видео или канал.");
         }, cancellable: false, area: Area.Engine);
         if (engine == null)
         {

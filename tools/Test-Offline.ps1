@@ -7,7 +7,7 @@ try {
     dotnet build tools/OfflineEngine/yt-dlp.csproj -c Release -o $fixture --nologo
     if ($LASTEXITCODE) { throw 'Could not build offline fixture' }
     $env:PATH = "$fixture;$originalPath"
-    dotnet run --project tests/PrototypeChecks.csproj -c Release --no-build -- --offline --large --themes
+    dotnet run --project tests/PrototypeChecks.csproj -c Release --no-build -- --offline --large --themes --video-fixture
     if ($LASTEXITCODE) { throw 'Offline checks failed' }
 } finally {
     $env:PATH = $originalPath

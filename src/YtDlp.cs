@@ -46,6 +46,23 @@ public sealed class YtDlp
     Task<string> MetadataAsync(string[] args, CancellationToken token) =>
         Failures.ReadWithRetry(() => RunAsync(args, null, token), token, Log);
 
+    internal async Task<SingleVideo> ReadSingleAsync(string videoId, CancellationToken token)
+    {
+        string json;
+        try
+        {
+            json = await MetadataAsync(["--no-playlist", "--simulate", "--dump-single-json", "--",
+                YouTube.WatchUrl(videoId)], token).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex is not EngineException)
+        {
+            // Unclassified stderr may contain a URL or local paths.
+            throw new InvalidOperationException("Не удалось получить видео. Проверьте ссылку и доступность ролика.");
+        }
+        token.ThrowIfCancellationRequested();
+        return YouTube.ParseSingleVideo(json, videoId);
+    }
+
     public async Task<Page> ReadPageAsync(string channelUrl, CancellationToken token)
     {
         var url = YouTube.ChannelUrl(channelUrl);
@@ -107,7 +124,7 @@ public sealed class YtDlp
         "--progress-template", "download:" + ProgressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
         "--progress-template", "postprocess:" + Processing,
         "--print", "after_move:" + FilePrefix + "%(filepath)j",
-        "--", $"https://www.youtube.com/watch?v={job.VideoId}"
+        "--", YouTube.WatchUrl(job.VideoId)
     ];
 
     static IEnumerable<string> ProcessArguments(string[] args)

@@ -39,6 +39,9 @@ public sealed record Video(string Id, string Title, long? Seconds, string? Thumb
 
 public sealed record Page(Channel Channel, List<Video> Videos, bool HasMore);
 
+// An optional author identity for folder naming only. It is never added to Channels.
+internal sealed record SingleVideo(Video Video, Channel? Author);
+
 public static partial class YouTube
 {
     public const int PageSize = 30;
@@ -48,6 +51,10 @@ public static partial class YouTube
     static readonly Regex PlaylistId = new(@"^[A-Za-z0-9_-]{2,128}\z");
 
     public static bool IsChannelId(string id) => ChannelId.IsMatch(id);
+
+    internal static string WatchUrl(string id) => VideoId.IsMatch(id)
+        ? Site + "watch?v=" + id
+        : throw new ArgumentException("Некорректный ID видео.");
 
     public static string ChannelUrl(string input) =>
         ParseLink(input) is { Kind: LinkKind.Channel } channel ? channel.Url :
@@ -88,6 +95,32 @@ public static partial class YouTube
             || Text(item, "title") is "[Private video]" or "[Deleted video]") return null;
         return new Video(id, Text(item, "title") ?? id, Number(item, "duration"), Thumbnail(item),
             Number(item, "view_count"), Text(item, "live_status"), Text(item, "channel") ?? Text(item, "uploader"));
+    }
+
+    internal static SingleVideo ParseSingleVideo(string json, string expectedId)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var item = document.RootElement;
+            if (item.ValueKind != JsonValueKind.Object || item.TryGetProperty("entries", out _) ||
+                Text(item, "_type") is not (null or "video") || Text(item, "id") != expectedId)
+                throw new InvalidDataException("yt-dlp не подтвердил ID выбранного видео.");
+
+            if (Text(item, "availability") is "needs_auth" or "subscriber_only" || ParseVideo(item) is not { } video)
+                throw new EngineException(Problem.Access);
+            if (!video.CanDownload || item.TryGetProperty("is_live", out var live) && live.ValueKind == JsonValueKind.True)
+                throw new InvalidOperationException("Видео пока недоступно для скачивания. Дождитесь окончания эфира или обработки записи.");
+
+            string? author = string.IsNullOrWhiteSpace(video.Author) ? null : video.Author.Trim();
+            var channel = Text(item, "channel_id") is { } id && IsChannelId(id) && author != null
+                ? new Channel(id, author) : null;
+            return new(video with { Author = author, Title = string.IsNullOrWhiteSpace(video.Title) ? video.Id : video.Title }, channel);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("Не удалось прочитать данные видео. Повторите запрос.");
+        }
     }
 
     public static Page ParsePage(string json)

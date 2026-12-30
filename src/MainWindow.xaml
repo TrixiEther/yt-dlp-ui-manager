@@ -530,9 +530,11 @@
                              Stroke="{DynamicResource Canvas}" StrokeThickness="2" />
                     <Path Data="M 96,74 H108 M102,68 V80" Stroke="{DynamicResource Inverse}" StrokeThickness="1.7" />
                 </Canvas>
-                <TextBlock Text="Добавьте первый канал" FontSize="23" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,7" />
-                <TextBlock Foreground="{DynamicResource Muted}" FontSize="14" TextAlignment="Center"
-                           Text="Введите @имя или ссылку на канал в поле сверху и нажмите Enter." />
+                <TextBlock Text="Начните со ссылки" FontSize="23" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,7" />
+                <TextBlock Foreground="{DynamicResource Muted}" FontSize="14" TextAlignment="Center" TextWrapping="Wrap">
+                    Вставьте ссылку на видео или укажите @имя канала и нажмите Enter.<LineBreak />
+                    Для разовой загрузки добавлять канал не нужно.
+                </TextBlock>
             </StackPanel>
         </Grid>
 
