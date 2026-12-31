@@ -288,6 +288,7 @@ public partial class MainWindow
     {
         var window = new DiagnosticsWindow(log, shortcut, EngineLabel.Text, theme.Choice, proxies) { Owner = this };
         if (window.ShowDialog() == true) ExitFromTray();
+        else if (window.OpenReleases) ShowReleases(true);
     }
 
     void RevealStartup()
@@ -328,6 +329,7 @@ public partial class MainWindow
     internal void EndSession()
     {
         exitRequested = closeAfterCancel = true;
+        StopReleases();
         updateTimer.Stop();
         _ = monitor?.StopAsync();
         indexer?.CancelAll();

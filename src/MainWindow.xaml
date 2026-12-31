@@ -97,6 +97,8 @@
                             </StackPanel>
                         </DockPanel>
                     </Border>
+                    <Button x:Name="ReleaseButton" Click="Release_Click" Height="32" Margin="0,0,0,6" FontSize="13"
+                            Visibility="Collapsed" Style="{StaticResource PrimaryButton}" />
                     <Button x:Name="DiagnosticsButton" Click="Diagnostics_Click" Height="36" Margin="0,0,0,12"
                             Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Line}"
                             AutomationProperties.Name="Настройки и журнал">

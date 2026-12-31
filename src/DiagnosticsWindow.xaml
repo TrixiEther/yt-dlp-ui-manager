@@ -8,6 +8,8 @@
     <Border Padding="24,18,24,16" Background="{DynamicResource Canvas}">
         <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+                <Button x:Name="CheckReleases" DockPanel.Dock="Right" FontSize="13" Height="32" Padding="10,0"
+                        Margin="10,0,0,0" Click="Releases_Click" Content="Проверить обновления" />
                 <Border DockPanel.Dock="Right" Background="{DynamicResource Soft}" CornerRadius="7" Padding="10,4">
                     <TextBlock x:Name="VersionText" FontSize="13" VerticalAlignment="Center" FontWeight="SemiBold" />
                 </Border>

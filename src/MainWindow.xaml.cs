@@ -42,7 +42,8 @@ public partial class MainWindow : Window
     public MainWindow() : this(Preferences.DefaultFile, enableTray: true) { }
 
     internal MainWindow(string settingsFile, Func<bool>? systemIsDark = null, bool enableTray = false, ScanSource? scanSource = null,
-        bool startInTray = false, StartupShortcut? shortcut = null)
+        bool startInTray = false, StartupShortcut? shortcut = null, bool checkReleases = false,
+        bool? restartResult = null, ReleaseClient? releaseClient = null)
     {
         this.enableTray = enableTray;
         this.shortcut = shortcut ?? StartupShortcut.CurrentUser();
@@ -92,6 +93,10 @@ public partial class MainWindow : Window
             }
             settings = Preferences.Empty();
         }
+        updates = new AppUpdates(releaseClient ?? new ReleaseClient(() => proxies.Current.CreateClient(), Publisher.PublicKey),
+            UpdateInstall.KindFor(Environment.ProcessPath!), settings.Updates ?? new(), Path.Combine(directory, "updates"));
+        this.checkReleases = checkReleases;
+        this.restartResult = restartResult;
         var choice = settings.Theme switch
         {
             Appearance.Light => LightChoice,
@@ -199,12 +204,13 @@ public partial class MainWindow : Window
                 if (tray != null && engine != null) Hide();
                 RevealStartup();
             }
+            StartReleases();
         }
     }
 
     async void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (stoppingQueue) { e.Cancel = true; return; }
+        if (stoppingQueue || preparingUpdate) { e.Cancel = true; return; }
         if (!exitRequested && tray != null && KeepInTray.IsChecked == true)
         {
             e.Cancel = true;
@@ -228,6 +234,7 @@ public partial class MainWindow : Window
             return;
         }
         updateTimer.Stop();
+        StopReleases();
         var monitorStop = monitor?.StopAsync() ?? Task.CompletedTask;
         if (!monitorStop.IsCompleted || queue != null && !queue.Idle.IsCompleted)
         {
@@ -255,11 +262,23 @@ public partial class MainWindow : Window
         Save();
     }
 
-    void Save()
+    void Save() => SavePreferences();
+
+    bool SavePreferences()
     {
-        if (!storageReady) return;
-        try { new Preferences(null, SelectedSource?.Id ?? "*", Folder.Text.Trim(), theme.Choice, KeepInTray.IsChecked == true).Save(settingsFile); }
-        catch (Exception ex) { log.Error(Area.Storage, ex); SetStatus("Не удалось сохранить настройки. " + ex.Message, true); }
+        if (!storageReady) return false;
+        try
+        {
+            new Preferences(null, SelectedSource?.Id ?? "*", Folder.Text.Trim(), theme.Choice,
+                KeepInTray.IsChecked == true, updates.Options).Save(settingsFile);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.Error(Area.Storage, ex);
+            SetStatus("Не удалось сохранить настройки. " + ex.Message, true);
+            return false;
+        }
     }
 
     void SelectChannel(Channel? channel, bool feed = false, string? videoId = null, Playlist? playlist = null,

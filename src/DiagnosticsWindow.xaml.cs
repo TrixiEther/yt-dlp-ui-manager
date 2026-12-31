@@ -13,6 +13,7 @@ public partial class DiagnosticsWindow : Window
     readonly ProxyStore proxies;
     readonly Appearance appearance;
     List<LogEntry> shown = [];
+    internal bool OpenReleases { get; private set; }
 
     internal DiagnosticsWindow(DiagnosticLog log, StartupShortcut shortcut, string engine, Appearance theme, ProxyStore proxies)
     {
@@ -88,6 +89,12 @@ public partial class DiagnosticsWindow : Window
     }
 
     void Refresh_Click(object sender, RoutedEventArgs e) => Refresh();
+
+    void Releases_Click(object sender, RoutedEventArgs e)
+    {
+        OpenReleases = true;
+        DialogResult = false;
+    }
 
     void Proxy_Click(object sender, RoutedEventArgs e)
     {

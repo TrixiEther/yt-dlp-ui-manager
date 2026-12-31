@@ -19,6 +19,8 @@ internal sealed class DownloadQueue : IDisposable
     public DownloadJob? Current { get; private set; }
     public Task Idle { get; private set; } = Task.CompletedTask;
     public bool Paused => store.Paused;
+    // Transient update barrier. Never persist this as the user's pause setting.
+    internal bool HoldForUpdate { get; set; }
     public event Action? Changed;
     public event Action<Transfer>? Progress;
     public event Action<string>? Faulted;
@@ -101,7 +103,7 @@ internal sealed class DownloadQueue : IDisposable
                     Changed?.Invoke();
                 }
             }
-            while (!stopping && store.TakeNext(localTime()) is { } job)
+            while (!stopping && !HoldForUpdate && store.TakeNext(localTime()) is { } job)
             {
                 Current = job;
                 Log?.Write(Area.Queue, Activity.Start, number: job.Id);
