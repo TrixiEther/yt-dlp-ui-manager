@@ -8,9 +8,9 @@
     <DockPanel Background="{DynamicResource Canvas}" KeyboardNavigation.TabNavigation="Cycle">
         <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="22,14">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="Dismiss" Content="Отмена" IsCancel="True" TabIndex="6" MinWidth="94" />
+                <Button x:Name="Dismiss" Content="Отмена" IsCancel="True" TabIndex="7" MinWidth="94" />
                 <Button x:Name="Confirm" Style="{StaticResource PrimaryButton}" Click="Confirm_Click" IsDefault="True"
-                        TabIndex="5" Margin="10,0,0,0" Content="В очередь" MinWidth="122" />
+                        TabIndex="6" Margin="10,0,0,0" Content="В очередь" MinWidth="122" />
             </StackPanel>
         </Border>
         <ScrollViewer x:Name="Body" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -50,13 +50,22 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <ComboBox x:Name="Profiles" DisplayMemberPath="Name" TabIndex="0" AutomationProperties.Name="Профиль загрузки" />
-                        <TextBlock Grid.Column="1" Style="{StaticResource Small}" Margin="12,0,0,0"
+                        <TextBlock x:Name="ProfileInfo" Grid.Column="1" Style="{StaticResource Small}" Margin="12,0,0,0"
                                    Text="{Binding SelectedItem.Description, ElementName=Profiles}" />
                     </Grid>
                     <TextBlock Text="Корневая папка" FontWeight="SemiBold" Margin="0,15,0,6" />
                     <DockPanel>
                         <Button x:Name="Browse" DockPanel.Dock="Right" Content="Выбрать…" TabIndex="2" Click="Browse_Click" Margin="8,0,0,0" />
                         <TextBox x:Name="RootFolder" Tag="Путь к папке" TabIndex="1" AutomationProperties.Name="Корневая папка" />
+                    </DockPanel>
+                    <DockPanel Margin="0,14,0,0">
+                        <Button x:Name="Formats" DockPanel.Dock="Right" TabIndex="3" Content="Выбрать формат"
+                                Click="Formats_Click" Height="36" Padding="12,0" Margin="10,0,0,0" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="Формат видео" FontWeight="SemiBold" />
+                            <TextBlock x:Name="FormatInfo" TextWrapping="Wrap" Style="{StaticResource Small}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
                     </DockPanel>
                 </StackPanel>
                 <TextBlock x:Name="JobProfile" FontWeight="SemiBold" Visibility="Collapsed" TextWrapping="Wrap" />
@@ -70,9 +79,9 @@
                 </Border>
                 <StackPanel x:Name="AuthorActions" Margin="0,14,0,0">
                     <WrapPanel>
-                        <CheckBox x:Name="AddChannel" Content="Добавить канал автора" TabIndex="3" Margin="0,0,18,4"
+                        <CheckBox x:Name="AddChannel" Content="Добавить канал автора" TabIndex="4" Margin="0,0,18,4"
                                   Checked="ChannelChoice_Changed" Unchecked="ChannelChoice_Changed" />
-                        <CheckBox x:Name="FollowChannel" Content="Отслеживать канал" TabIndex="4" Margin="0,0,0,4"
+                        <CheckBox x:Name="FollowChannel" Content="Отслеживать канал" TabIndex="5" Margin="0,0,0,4"
                                   ToolTip="Первая проверка запомнит уже вышедшие видео без автозагрузки." />
                     </WrapPanel>
                     <TextBlock x:Name="ChannelHint" Style="{StaticResource Small}" TextWrapping="Wrap" />

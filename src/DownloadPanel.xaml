@@ -162,6 +162,8 @@
                                         Visibility="{Binding Active, Converter={StaticResource VisibleIf}}" />
                                 <Button Content="Повторить" Style="{StaticResource Action}" Click="Action_Click" Tag="retry"
                                         Visibility="{Binding Retryable, Converter={StaticResource VisibleIf}}" />
+                                <Button Content="Выбрать формат" Style="{StaticResource Action}" Click="Action_Click" Tag="formats"
+                                        Visibility="{Binding Retryable, Converter={StaticResource VisibleIf}}" />
                                 <Button Content="Открыть файл" Style="{StaticResource Action}" Click="Action_Click" Tag="open"
                                         Visibility="{Binding CanOpen, Converter={StaticResource VisibleIf}}" />
                                 <Button Content="Показать в папке" Style="{StaticResource Action}" Click="Action_Click" Tag="show"

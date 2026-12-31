@@ -11,6 +11,11 @@ public partial class SingleVideoWindow : Window
 {
     readonly CatalogStore store;
     readonly SingleVideo item;
+    readonly YtDlp? engine;
+    readonly Appearance appearance;
+    IReadOnlyList<FormatTrack> formats;
+    StreamChoice? streams;
+    DownloadProfile ProfileForJob => SelectedProfile with { Streams = streams };
     readonly DispatcherTimer previewDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
     readonly bool inCatalog;
     bool confirming;
@@ -21,10 +26,13 @@ public partial class SingleVideoWindow : Window
     internal string VideoId => item.Video.Id;
 
     internal SingleVideoWindow(CatalogStore store, SingleVideo item, string root, DownloadProfile? selected,
-        Thumbnails images, Appearance theme, DownloadJob? existing = null)
+        Thumbnails images, Appearance theme, DownloadJob? existing = null, YtDlp? engine = null)
     {
         this.store = store;
         this.item = item;
+        formats = item.Formats;
+        this.engine = engine;
+        appearance = theme;
         InitializeComponent();
         new WindowTheme(this).Apply(theme);
         MaxHeight = SystemParameters.WorkArea.Height;
@@ -67,6 +75,7 @@ public partial class SingleVideoWindow : Window
         selected ??= profiles.Effective;
         if (!profiles.Items.Contains(selected)) profiles.Items.Insert(0, selected);
         Profiles.ItemsSource = profiles.Items;
+        Formats.IsEnabled = engine != null;
         Profiles.SelectedItem = selected;
         RootFolder.Text = root;
         Profiles.SelectionChanged += (_, _) => Preview();
@@ -115,7 +124,11 @@ public partial class SingleVideoWindow : Window
         if (DisplayedJob != null || Profiles.SelectedItem == null) return;
         try
         {
-            ShowPath(store.PreviewVideo(item, RootFolder.Text, SelectedProfile));
+            ProfileInfo.Visibility = streams == null ? Visibility.Visible : Visibility.Collapsed;
+            FormatInfo.Text = streams == null ? "Автоматически по профилю" : $"{streams.Summary}  ·  {streams.Size}";
+            var profile = ProfileForJob;
+            if (streams != null) profile.CheckTools(YtDlp.Locate("ffmpeg.exe") != null);
+            ShowPath(store.PreviewVideo(item, RootFolder.Text, profile));
             Confirm.IsEnabled = true;
         }
         catch (Exception ex) { Error(ex.Message); }
@@ -126,7 +139,7 @@ public partial class SingleVideoWindow : Window
         TargetLabel.Text = job.FilePath == null ? "Предполагаемый путь" : "Путь из истории";
         Target.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
         Target.Text = DownloadPaths.PreviewPath(job);
-        AutoHint.Visibility = job.FilePath == null && job.Profile?.Container is null or "auto"
+        AutoHint.Visibility = job.FilePath == null && job.Profile?.OutputContainer is null or "auto"
             ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -137,6 +150,19 @@ public partial class SingleVideoWindow : Window
         AutoHint.Visibility = Visibility.Collapsed;
         Target.SetResourceReference(TextBlock.ForegroundProperty, "Error");
         Target.Text = text;
+    }
+
+    void Formats_Click(object sender, RoutedEventArgs e)
+    {
+        if (engine == null || DisplayedJob != null || confirming) return;
+        var dialog = new FormatWindow(item.Video.Title, ProfileForJob, appearance,
+            token => engine.ReadSingleAsync(VideoId, token), YtDlp.Locate("ffmpeg.exe") != null, formats)
+            { Owner = this };
+        var applied = dialog.ShowDialog() == true;
+        formats = dialog.Tracks;
+        if (!applied || DisplayedJob != null) return;
+        streams = dialog.Selection.Streams;
+        Preview();
     }
 
     void Browse_Click(object sender, RoutedEventArgs e)
@@ -152,7 +178,7 @@ public partial class SingleVideoWindow : Window
         confirming = true;
         try
         {
-            Result = store.ConfirmVideo(item, RootFolder.Text, SelectedProfile,
+            Result = store.ConfirmVideo(item, RootFolder.Text, ProfileForJob,
                 AddChannel.IsChecked == true, FollowChannel.IsChecked == true);
             DialogResult = true;
         }

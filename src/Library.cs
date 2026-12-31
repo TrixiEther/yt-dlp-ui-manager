@@ -54,6 +54,7 @@ public sealed record Page(Channel Channel, List<Video> Videos, bool HasMore);
 internal sealed record SingleVideo(Video Video, CatalogSource? Source = null, Playlist? Playlist = null)
 {
     public Channel? Author => Video.AuthorChannel;
+    internal IReadOnlyList<FormatTrack> Formats { get; init; } = [];
 }
 
 public static partial class YouTube
@@ -149,7 +150,7 @@ public static partial class YouTube
             if (!video.CanDownload || item.TryGetProperty("is_live", out var live) && live.ValueKind == JsonValueKind.True)
                 throw new InvalidOperationException("Видео пока недоступно для скачивания. Дождитесь окончания эфира или обработки записи.");
 
-            return new(video, video.AuthorChannel);
+            return new(video, video.AuthorChannel) { Formats = ParseFormats(item) };
         }
         catch (JsonException)
         {
