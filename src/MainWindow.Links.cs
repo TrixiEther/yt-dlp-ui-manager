@@ -57,12 +57,49 @@ public partial class MainWindow
 
     void LinkInput_Pasting(object sender, DataObjectPastingEventArgs e)
     {
-        // Preserve the whole paste for editing. A single-line TextBox would otherwise
-        // accept just the first URL and leave a valid action for an incomplete input.
         if (e.DataObject.GetData(DataFormats.UnicodeText) is not string text) return;
-        var trimmed = text.Trim().ReplaceLineEndings(" ");
+        var trimmed = text.Trim();
+        if (trimmed.ReplaceLineEndings("\n").Contains('\n'))
+        {
+            e.CancelCommand();
+            if (ChannelInput.SelectionLength == ChannelInput.Text.Length) ChannelInput.Clear();
+            // Finish the paste event before opening a modal window. Never submit the first line alone.
+            Dispatcher.InvokeAsync(() => OpenBatch(text));
+            return;
+        }
         if (trimmed != text)
             e.DataObject = new DataObject(DataFormats.UnicodeText, trimmed);
+    }
+
+    void Batch_Click(object sender, RoutedEventArgs e) => OpenBatch(ChannelInput.Text);
+
+    void OpenBatch(string text)
+    {
+        if (closed || operation != null || !storageReady) return;
+        if (queue == null || engine == null)
+        {
+            ShowLinkHint("Очередь недоступна. Проверьте установку yt-dlp и перезапустите приложение.", true);
+            return;
+        }
+        try
+        {
+            var once = oneTimeProfile is { } profile ? profile with { Name = "Разовые настройки" } : null;
+            var dialog = new BatchWindow(store, engine, text, Folder.Text, once ?? ActiveProfile, theme.Choice) { Owner = this };
+            if (dialog.ShowDialog() != true || closed) return;
+            if (dialog.Added > 0 && dialog.SelectedProfile == once) LoadProfiles();
+            ChannelInput.Clear();
+            SyncDownloads();
+            if (dialog.Added > 0) queue.Wake();
+            ShowDownloads(false);
+            NotifyDownloads($"Добавлено в очередь — {dialog.Added}." +
+                (dialog.Skipped > 0 ? $" Уже в очереди или истории — {dialog.Skipped}." : "") +
+                (queue.Paused ? " Очередь на паузе." : ""));
+        }
+        catch (Exception ex)
+        {
+            log.Error(Area.Queue, ex);
+            ShowLinkHint("Проверьте очередь и повторите попытку.", true);
+        }
     }
 
     async void LinkBar_KeyDown(object sender, KeyEventArgs e)

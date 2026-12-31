@@ -164,6 +164,46 @@ internal sealed partial class CatalogStore
         return (added, skipped);
     }
 
+    // A batch never retries a previous attempt implicitly. Retrying is an explicit history action.
+    public Dictionary<string, string> BatchHistory()
+    {
+        using var db = Open();
+        using var cmd = Command(db, """
+            SELECT VideoId, MAX(CASE WHEN State IN ('Queued','Running') THEN 2
+                                      WHEN State='Completed' THEN 1 ELSE 0 END)
+            FROM Downloads GROUP BY VideoId
+            """);
+        using var rows = cmd.ExecuteReader();
+        var known = new Dictionary<string, string>();
+        while (rows.Read())
+            known.Add(rows.GetString(0), rows.GetInt32(1) switch
+            {
+                2 => "В очереди", 1 => "Скачано", _ => "В истории · повторите вручную"
+            });
+        return known;
+    }
+
+    public int EnqueueBatch(IEnumerable<SingleVideo> selected, string root, DownloadProfile profile)
+    {
+        root = DownloadPaths.Root(root);
+        profile.Arguments();
+        string snapshot = JsonSerializer.Serialize(profile);
+        using var db = Open();
+        using var tx = db.BeginTransaction();
+        using var exists = Command(tx, "SELECT 1 FROM Downloads WHERE VideoId=$v LIMIT 1", ("$v", ""));
+        int added = 0;
+        foreach (var item in selected)
+        {
+            if (!item.Video.CanDownload) continue;
+            exists.Parameters["$v"].Value = item.Video.Id;
+            if (exists.ExecuteScalar() != null) continue;
+            InsertJob(tx, item.Video, root, item.Source, item.Playlist, snapshot);
+            added++;
+        }
+        tx.Commit();
+        return added;
+    }
+
     static void InsertJob(SqliteTransaction tx, Video video, string root, CatalogSource? channel, Playlist? playlist, string snapshot)
     {
         var (ownerName, folder) = Destination(tx, video, root, channel, playlist);

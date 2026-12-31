@@ -74,6 +74,7 @@ static partial class Program
         File.Delete(path);
         CheckStore(root, page);
         CheckPreviewStore(root);
+        CheckBatchStore(root);
         CheckDirectPlaylists(root);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         CollectionChecks.Run(root);
@@ -113,6 +114,7 @@ static partial class Program
                     {
                         await CheckSingleDownloads(root);
                         await CheckPlaylistWindow(root);
+                        await CheckBatchWindow(root);
                     }
                     await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");
@@ -756,10 +758,6 @@ static partial class Program
                   "Both link actions fit the smallest window");
             KeyInField(Key.Escape);
             Check(field.Text == "" && !ui.LinkChoices.IsVisible, "Escape clears the choice");
-            field.Text = "@example";
-            Paste(video.Url + "\n" + playlist.Url);
-            Check(!ui.AddButton.IsEnabled && !ui.ScanOnAdd.IsVisible && !ui.LinkChoices.IsVisible && ui.LinkHint.IsVisible
-                  && field.Text.Contains(video.Url) && field.Text.Contains(playlist.Url), "No silent first-line paste or stale channel");
             Paste("https://youtube.com.example.org/@test");
             KeyInField(Key.Enter);
             Check(!ui.AddButton.IsEnabled && ui.LinkHint.IsVisible && ui.ChannelInput.IsEnabled, "Invalid link blocks submit");
