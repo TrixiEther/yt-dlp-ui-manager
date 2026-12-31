@@ -261,6 +261,19 @@ static partial class Program
         string file = Path.Combine(root, "release-window", "prefs.json");
         var settings = new Preferences(null, "*", Path.Combine(root, "media"), Appearance.Original);
         settings.Save(file);
+        // An exclusive lock prevents both loading settings and backing them up on startup.
+        using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var blocked = new MainWindow(file, releaseClient: feed.Client);
+            try
+            {
+                Click(blocked.ReleaseButton);
+                Check(blocked.Status.Text.Contains("Обновления недоступны") && feed.Requests.Count == 0,
+                    "Updates report unavailable storage without a crash or network request");
+            }
+            finally { blocked.Close(); }
+        }
+        Check(Preferences.Load(file) == settings, "Updates keep inaccessible settings intact");
         var updates = new AppUpdates(feed.Client, PackageKind.Portable, new(), root);
         await updates.CheckAsync(true);
         foreach (var choice in Enum.GetValues<Appearance>())

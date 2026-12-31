@@ -58,6 +58,11 @@ public partial class MainWindow
     void ShowReleases(bool manual)
     {
         if (closed || exitRequested || preparingUpdate || !IsEnabled || OwnedWindows.Count != 0) return;
+        if (!storageReady)
+        {
+            SetStatus("Обновления недоступны. Проверьте доступ к настройкам и каталогу, затем перезапустите приложение.", true);
+            return;
+        }
         var dialog = new ReleaseWindow(updates, SavePreferences, theme.Choice, manual) { Owner = this };
         dialog.ShowDialog();
         if (updates.Pending != null) TryRelease();
