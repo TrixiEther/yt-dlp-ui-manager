@@ -10,6 +10,11 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault() == UpdateInstall.Apply)
+        {
+            Shutdown(UpdateInstall.RunHelper(e.Args));
+            return;
+        }
         bool toTray = e.Args.Contains(StartupShortcut.Argument, StringComparer.OrdinalIgnoreCase);
         var user = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
         activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\YtDlpManager." + user, out bool first);
@@ -19,7 +24,10 @@ public partial class App : Application
             Shutdown();
             return;
         }
-        var window = new MainWindow(Preferences.DefaultFile, enableTray: true, startInTray: toTray);
+        UpdateInstall.CleanPrevious();
+        bool? result = e.Args.Contains(UpdateInstall.Failed) ? false : e.Args.Contains(UpdateInstall.Updated) ? true : null;
+        var window = new MainWindow(Preferences.DefaultFile, enableTray: true, startInTray: toTray,
+            checkReleases: true, restartResult: result);
         MainWindow = window;
         SessionEnding += (_, _) => window.EndSession();
         listener = ThreadPool.RegisterWaitForSingleObject(activate,

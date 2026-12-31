@@ -10,6 +10,7 @@ internal sealed class TrayIcon : IDisposable
     readonly System.Drawing.Icon mascot;
     readonly Forms.ToolStripItem news;
     readonly Forms.ToolStripItem check;
+    Action? releaseClick;
     public event Action? BalloonShown;
 
     public TrayIcon(Action restore, Action showNews, Action checkNow, Action settings, Action diagnostics, Action quit)
@@ -25,7 +26,7 @@ internal sealed class TrayIcon : IDisposable
         menu.Items.Add("Выход", null, (_, _) => quit());
         icon = new Forms.NotifyIcon { Icon = mascot, Text = "yt-dlp-ui-manager", ContextMenuStrip = menu };
         icon.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) restore(); };
-        icon.BalloonTipClicked += (_, _) => showNews();
+        icon.BalloonTipClicked += (_, _) => (releaseClick ?? showNews)();
         icon.BalloonTipShown += (_, _) => BalloonShown?.Invoke();
         icon.Visible = true;
     }
@@ -39,6 +40,7 @@ internal sealed class TrayIcon : IDisposable
 
     public void Notify(int count, string first)
     {
+        releaseClick = null;
         string title = count == 1 ? "Новое видео" : $"Новых видео — {count}";
         string text = first.ReplaceLineEndings(" ");
         if (text.Length > 165) text = text[..164] + "…";
@@ -46,8 +48,18 @@ internal sealed class TrayIcon : IDisposable
         icon.ShowBalloonTip(7000, title, text, Forms.ToolTipIcon.None);
     }
 
-    public void TestNotification() => icon.ShowBalloonTip(5000, "yt-dlp-ui-manager",
-        "Тест уведомлений. Нажмите, чтобы открыть ленту новых видео.", Forms.ToolTipIcon.None);
+    public void NotifyRelease(string message, Action open)
+    {
+        releaseClick = open;
+        icon.ShowBalloonTip(7000, "Обновление yt-dlp-ui-manager", message, Forms.ToolTipIcon.None);
+    }
+
+    public void TestNotification()
+    {
+        releaseClick = null;
+        icon.ShowBalloonTip(5000, "yt-dlp-ui-manager",
+            "Тест уведомлений. Нажмите, чтобы открыть ленту новых видео.", Forms.ToolTipIcon.None);
+    }
 
     public void Dispose()
     {

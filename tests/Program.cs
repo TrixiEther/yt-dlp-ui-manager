@@ -75,6 +75,7 @@ static partial class Program
         CheckStore(root, page);
         CheckPreviewStore(root);
         CheckBatchStore(root);
+        CheckAppUpdates(root).GetAwaiter().GetResult();
         CheckDirectPlaylists(root);
         DownloadChecks.Run(root).GetAwaiter().GetResult();
         CollectionChecks.Run(root);
@@ -115,6 +116,7 @@ static partial class Program
                         await CheckSingleDownloads(root);
                         await CheckPlaylistWindow(root);
                         await CheckBatchWindow(root);
+                        await CheckReleaseWindow(root);
                     }
                     await CheckCollectionWindow(root);
                     var legacyFile = Path.Combine(root, "migration", "settings.json");

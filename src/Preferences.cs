@@ -5,7 +5,8 @@ using System.Text.Json.Serialization;
 namespace YtDlpManager;
 
 internal sealed record Preferences([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    List<Channel>? Channels, string? SelectedId, string Folder, Appearance Theme = Appearance.System, bool CloseToTray = true)
+    List<Channel>? Channels, string? SelectedId, string Folder, Appearance Theme = Appearance.System, bool CloseToTray = true,
+    UpdateOptions? Updates = null)
 {
     public static readonly string DefaultFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YtDlpManager", "settings.json");
