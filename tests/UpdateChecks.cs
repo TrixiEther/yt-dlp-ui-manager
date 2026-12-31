@@ -130,13 +130,16 @@ static partial class Program
             "Updates signed list cannot be reused under another version");
         var exe = Path.Combine(dir, "Моя копия.exe");
         byte[] old = "previous version"u8.ToArray();
-        var shortcut = new StartupShortcut(Path.Combine(dir, "startup"), exe);
+        // Only the portable copy can be renamed. WScript.Shell uses the system code page.
+        var installedExe = Path.Combine(dir, AppRelease.Exe);
+        StartupShortcut ShortcutFor(string target) => new(Path.Combine(dir, "startup"), target);
         File.WriteAllBytes(exe, old);
         ProcessStartInfo? launched = null;
         bool Apply(PackageProof file, bool tray, Func<string, int> install, Action<ProcessStartInfo> launch)
         {
             using var stream = File.OpenRead(file.PathToPackage);
-            return UpdateInstall.ApplyAndRestart(file, stream, exe, Digest(old), tray, shortcut, install, launch);
+            var target = file.Kind == PackageKind.Msi ? installedExe : exe;
+            return UpdateInstall.ApplyAndRestart(file, stream, target, Digest(old), tray, ShortcutFor(target), install, launch);
         }
         Check(!Apply(proof, true, _ => throw new Exception(), args =>
             {
@@ -156,13 +159,14 @@ static partial class Program
         Check(msi.PathToPackage.EndsWith(AppRelease.Msi(feed.Version)) &&
             UpdateInstall.MsiCommand(msi.PathToPackage).ArgumentList.Take(4).SequenceEqual(
                 new[] { "/i", msi.PathToPackage, "/quiet", "/norestart" }), "Updates MSI path and unattended Windows Installer arguments");
-        File.WriteAllBytes(exe, old);
+        File.WriteAllBytes(installedExe, old);
+        var shortcut = ShortcutFor(installedExe);
         shortcut.Set(true);
         Check(!Apply(msi, false, _ => { shortcut.Set(false); return 1603; }, args => launched = args) &&
             shortcut.Enabled && launched!.ArgumentList.SequenceEqual(new[] { UpdateInstall.Failed }) &&
-            File.ReadAllBytes(exe).SequenceEqual(old), "Updates simulated MSI failure retains old app and startup shortcut");
-        Check(Apply(msi, false, _ => { shortcut.Set(false); File.WriteAllBytes(exe, feed.Exe); return 0; }, args => launched = args)
-            && shortcut.Enabled && launched!.ArgumentList.SequenceEqual(new[] { UpdateInstall.Updated }),
+            File.ReadAllBytes(installedExe).SequenceEqual(old), "Updates simulated MSI failure retains old app and startup shortcut");
+        Check(Apply(msi, false, _ => { shortcut.Set(false); File.WriteAllBytes(installedExe, feed.Exe); return 0; }, args => launched = args)
+            && shortcut.Enabled && launched!.FileName == installedExe && launched.ArgumentList.SequenceEqual(new[] { UpdateInstall.Updated }),
             "Updates simulated MSI upgrade restores startup and window mode");
         shortcut.Set(false);
         installed.Stop(false);
