@@ -49,6 +49,49 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(playlist, StringC
 }
 
 const string authorUrl = "https://www.youtube.com/channel/UC0000000000000000000002";
+if (args.Length > 2 && args[^2] == "--" && args.Contains("--flat-playlist") && args.Contains("-J")
+    && args.Contains("--playlist-items"))
+{
+    if (args[^1] == "https://www.youtube.com/@onlyshorts/videos")
+    {
+        Console.Error.WriteLine("ERROR: This channel does not have a videos tab");
+        return 1;
+    }
+    if (args[^1] == "https://www.youtube.com/@onlyshorts/shorts" && args.Contains("--simulate") &&
+        args[Array.IndexOf(args, "--playlist-items") + 1] == "1")
+    {
+        Console.WriteLine("""{"channel_id":"UC0000000000000000000002","channel":"Мир природы","entries":[{"id":"Short_00001"}]}""");
+        return 0;
+    }
+}
+
+if (args.Length > 2 && args[^2] == "--" && args[^1].EndsWith("/shorts", StringComparison.Ordinal)
+    && args.Contains("--flat-playlist") && args.Contains("--abort-on-error") && args.Contains("--ignore-config")
+    && args.Contains("-J") && args.Contains("--simulate") && !args.Contains("--no-simulate"))
+{
+    switch (args[^1])
+    {
+        case authorUrl + "/shorts":
+            Console.WriteLine("""
+                {"_type":"playlist","channel_id":"UC0000000000000000000002",
+                 "entries":[{"id":"Short_00001","title":"Полярная ночь","duration":36},
+                            {"id":"Single_0008","title":"Ледники","duration":49},
+                            {"id":"Short_00001","title":"Повтор"},null,{"id":"Short_00002","title":"[Private video]"}]}
+                """);
+            return 0;
+        case "https://www.youtube.com/channel/UC0000000000000000000003/shorts":
+            Console.Error.WriteLine("ERROR: This channel does not have a shorts tab " + args[^1]);
+            return 1;
+        case "https://www.youtube.com/channel/UC0000000000000000000004/shorts":
+            Console.WriteLine("""{"channel_id":"UC0000000000000000000004","entries":[]}""");
+            return 0;
+        case "https://www.youtube.com/channel/UC0000000000000000000005/shorts":
+            Console.WriteLine("""{"channel_id":"UC0000000000000000000005","entries":[{"id":"Short_00001"}]}""");
+            Console.Error.WriteLine("WARNING: Incomplete data received");
+            return 0;
+    }
+}
+
 if (args.Length > 2 && args[^2] == "--" && args.Contains("--flat-playlist") && args.Contains("-J") &&
     args[^1] is authorUrl + "/videos" or authorUrl + "/playlists")
 {

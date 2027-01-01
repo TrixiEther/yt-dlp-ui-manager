@@ -41,7 +41,7 @@ internal sealed class CatalogIndexer(CatalogStore store, YtDlp engine)
                 if (state.Updated == null)
                 {
                     Progress?.Invoke("Канал · " + channel.Name);
-                    var page = await engine.ReadPageAsync(channel.Url, token);
+                    var page = await engine.ReadInitialPageAsync(channel.Url, token);
                     if (page.Channel.Id != channel.Id) throw new InvalidDataException("Сменился ID канала.");
                     await Task.Run(() => store.SavePage(page, token), token);
                     token.ThrowIfCancellationRequested();

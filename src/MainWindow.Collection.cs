@@ -59,7 +59,9 @@ public partial class MainWindow
     {
         CollectionBar.Visibility = listingPlaylists ? Visibility.Collapsed : Visibility.Visible;
         var id = SelectedChannel?.Id;
-        CollectionButton.Visibility = ChannelProgress.Visibility = id == null ? Visibility.Collapsed : Visibility.Visible;
+        CollectionButton.Visibility = id == null ? Visibility.Collapsed : Visibility.Visible;
+        ChannelProgress.Visibility = id == null || ShowingShorts ? Visibility.Collapsed : Visibility.Visible;
+        ShortsHint.Visibility = ShowingShorts ? Visibility.Visible : Visibility.Collapsed;
         if (id == null) return;
         var value = totals.GetValueOrDefault(id);
         CollectionSummary.Text = value?.Summary ?? "Считаем видео…";

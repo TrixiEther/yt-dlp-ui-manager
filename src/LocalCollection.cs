@@ -77,10 +77,10 @@ internal sealed partial class CatalogStore
         using var lookup = Command(db, """
             SELECT (SELECT Title FROM Videos WHERE Id=$id),
                    $channel IS NULL OR EXISTS (SELECT 1 FROM VideoLinks
-                       WHERE ChannelId=$channel AND PlaylistId IS NULL AND VideoId=$id),
+                       WHERE ChannelId=$channel AND (PlaylistId IS NULL OR PlaylistId=$shorts) AND VideoId=$id),
                    (SELECT State FROM Downloads WHERE VideoId=$id AND State IN ('Completed','Queued','Running')
                        ORDER BY State='Completed', Id DESC LIMIT 1)
-            """, ("$channel", channelId));
+            """, ("$channel", channelId), ("$shorts", Playlist.ShortsId));
         var videoId = lookup.Parameters.Add("$id", SqliteType.Text);
         foreach (var path in DownloadPaths.MediaFiles(directory, token))
         {
@@ -159,9 +159,9 @@ internal sealed partial class CatalogStore
                 (SELECT Author FROM Videos WHERE Id=$id),(SELECT Seconds FROM Videos WHERE Id=$id),
                 (SELECT Published FROM Videos WHERE Id=$id)
             WHERE ($channel IS NULL OR EXISTS(SELECT 1 FROM VideoLinks
-                WHERE ChannelId=$channel AND VideoId=$id AND PlaylistId IS NULL))
+                WHERE ChannelId=$channel AND VideoId=$id AND (PlaylistId IS NULL OR PlaylistId=$shorts)))
               AND NOT EXISTS(SELECT 1 FROM Downloads WHERE VideoId=$id AND State IN ('Completed','Running','Queued'))
-            """, ("$channel", preview.ChannelId), ("$folder", preview.Directory));
+            """, ("$channel", preview.ChannelId), ("$folder", preview.Directory), ("$shorts", Playlist.ShortsId));
         var id = add.Parameters.Add("$id", SqliteType.Text);
         var title = add.Parameters.Add("$title", SqliteType.Text);
         var path = add.Parameters.Add("$path", SqliteType.Text);

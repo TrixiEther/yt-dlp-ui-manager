@@ -314,6 +314,9 @@
                         <StackPanel Orientation="Horizontal">
                             <RadioButton x:Name="VideosTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="80"
                                          Click="VideosTab_Click" Content="Видео" FontSize="13" />
+                            <RadioButton x:Name="ShortsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="74"
+                                         Click="ShortsTab_Click" Content="Shorts" FontSize="13"
+                                         ToolTip="Короткие ролики канала. Отслеживание включается отдельно." />
                             <RadioButton x:Name="PlaylistsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="110"
                                          Click="PlaylistsTab_Click" Content="Плейлисты" FontSize="13" />
                         </StackPanel>
@@ -355,6 +358,9 @@
                     <CheckBox DockPanel.Dock="Right" x:Name="HideSaved" Content="Не скачано" Click="Filter_Click"
                               VerticalAlignment="Center" FontSize="13" ToolTip="Показать видео без завершённой загрузки или импорта в истории" />
                     <Grid>
+                        <TextBlock x:Name="ShortsHint" Style="{StaticResource Small}" VerticalAlignment="Center"
+                                   Visibility="Collapsed" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
+                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                         <TextBlock x:Name="DirectOwner" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,12,0" TextTrimming="CharacterEllipsis"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                         <StackPanel x:Name="ChannelProgress" VerticalAlignment="Center" Margin="0,0,18,0"

@@ -20,7 +20,12 @@ internal sealed record PlaylistSource(string PlaylistId, string? Owner, string? 
 public sealed record Playlist(string Id, string Title, string? Thumbnail, int? Count = null)
 {
     internal PlaylistSource? Source { get; init; }
-    public string Url => YouTube.PlaylistUrl(Id);
+    // A channel tab uses the same ordered links as a playlist. ':' cannot occur in a YouTube playlist ID.
+    internal const string ShortsId = ":shorts";
+    internal bool IsShorts => Id == ShortsId;
+    internal string? ShortsChannelId { get; private init; }
+    internal static Playlist Shorts(string channelId) => new(ShortsId, "Shorts", null) { ShortsChannelId = channelId };
+    public string Url => ShortsChannelId is { } channel ? YouTube.ShortsUrl(channel) : YouTube.PlaylistUrl(Id);
     public string Summary => Count is null ? "Открыть плейлист" :
         Source?.Owner is { } owner ? $"{Count} видео  ·  {owner}" : $"{Count} видео";
 }
@@ -66,6 +71,10 @@ public static partial class YouTube
     static readonly Regex PlaylistId = new(@"^[A-Za-z0-9_-]{2,128}\z");
 
     public static bool IsChannelId(string id) => ChannelId.IsMatch(id);
+
+    internal static string ShortsUrl(string channelId) => IsChannelId(channelId)
+        ? $"{Site}channel/{channelId}/shorts"
+        : throw new ArgumentException("Некорректный ID канала.");
 
     internal static string WatchUrl(string id) => VideoId.IsMatch(id)
         ? Site + "watch?v=" + id
@@ -189,6 +198,40 @@ public static partial class YouTube
         catch (JsonException)
         {
             throw new InvalidDataException("Не удалось прочитать данные плейлиста. Повторите запрос.");
+        }
+    }
+
+    internal static List<Video> ParseShorts(string json, string channelId)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || (Text(root, "channel_id") ?? Text(root, "id")) != channelId ||
+                Text(root, "_type") is not (null or "playlist") ||
+                (Text(root, "webpage_url") is { } url && (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                    || !uri.AbsolutePath.TrimEnd('/').EndsWith("/shorts", StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidDataException("yt-dlp не подтвердил вкладку Shorts выбранного канала.");
+
+            var entries = Entries(root);
+            var videos = new List<Video>();
+            foreach (var item in entries.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Null) continue;
+                if (item.ValueKind != JsonValueKind.Object || Text(item, "id") is not { } id || !VideoId.IsMatch(id))
+                    throw new InvalidDataException("Не удалось распознать список Shorts. Предыдущий список сохранён.");
+                if (Text(item, "availability") is "needs_auth" or "subscriber_only" || ParseVideo(item) is not { } video) continue;
+                if (video.AuthorId != null && video.AuthorId != channelId)
+                    throw new InvalidDataException("В списке Shorts найден ролик другого канала.");
+                videos.Add(video with { AuthorId = channelId });
+            }
+            if (entries.GetArrayLength() > 0 && videos.Count == 0)
+                throw new InvalidDataException("Нет доступных роликов Shorts. Предыдущий список сохранён.");
+            return videos.DistinctBy(v => v.Id).ToList();
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("Не удалось прочитать список Shorts. Предыдущий список сохранён.");
         }
     }
 

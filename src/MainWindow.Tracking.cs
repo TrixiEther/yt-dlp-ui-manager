@@ -112,7 +112,7 @@ public partial class MainWindow
             if (SelectedSource == null) RenderCatalog(preserve: true);
         }
         else IndexChanged(watch.Source.Id);
-        if (watch.Playlist == null) ScheduleFolderScan(watch.Source.Id);
+        if (watch.Playlist == null || watch.Shorts) ScheduleFolderScan(watch.Source.Id);
         if (currentPlaylist?.Id == watch.Playlist?.Id && currentPlaylist != null && SelectedSource?.Id == watch.Source.Id)
             RenderCatalog(preserve: true);
         string info = result.Baseline ? "Первый список сохранён. Уведомления придут только о новых видео."
@@ -139,10 +139,12 @@ public partial class MainWindow
         ReadAll.IsEnabled = unread != 0;
         SubscriptionsButton.Content = $"Подписки  {watches.Count}";
         FollowButton.Visibility = SelectedSource != null && !listingPlaylists ? Visibility.Visible : Visibility.Collapsed;
+        ShortsHint.Text = current == null ? "Подписка на Shorts выключена." : "Отслеживание Shorts включено.";
         FollowLabel.Text = current == null ? "Отслеживать" : "Отслеживается";
         Bell.Text = current == null ? "\uEA8F" : "\uE73E";
         FollowButton.SetResourceReference(BackgroundProperty, current == null ? "Canvas" : "Soft");
         FollowButton.ToolTip = current != null ? "Управление подпиской\n" + current.Timing :
+            ShowingShorts ? "Следить только за Shorts. Первая проверка пройдёт без уведомлений и скачивания." :
             "Следить за этим списком. Первая проверка пройдёт без уведомлений.";
         bool canCheck = watches.Count > 0 && monitor != null && monitor.Current == null;
         CheckFeed.IsEnabled = Subscriptions.CheckAll.IsEnabled = canCheck;

@@ -205,6 +205,7 @@ internal sealed partial class CatalogStore
 
     public (string ChannelId, Playlist Playlist)? FindPlaylist(string id)
     {
+        if (id == Playlist.ShortsId) return null;
         using var db = Open();
         using var command = Command(db, PlaylistQuery +
             " WHERE p.Id=$id ORDER BY s.DirectId IS NULL, p.Updated DESC, p.ChannelId LIMIT 1", ("$id", id));
@@ -217,7 +218,8 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var command = channelId == null
             ? Command(db, PlaylistQuery + " WHERE s.DirectId=p.Id ORDER BY s.rowid DESC")
-            : Command(db, PlaylistQuery + " WHERE p.ChannelId=$id ORDER BY p.Position", ("$id", channelId));
+            : Command(db, PlaylistQuery + " WHERE p.ChannelId=$id AND p.Id<>$shorts ORDER BY p.Position",
+                ("$id", channelId), ("$shorts", Playlist.ShortsId));
         using var r = command.ExecuteReader();
         var result = new List<Playlist>();
         while (r.Read()) result.Add(ReadPlaylist(r));
@@ -253,11 +255,13 @@ internal sealed partial class CatalogStore
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
-        Execute(tx, "UPDATE Playlists SET Position=-1 WHERE ChannelId=$id", ("$id", channelId));
+        Execute(tx, "UPDATE Playlists SET Position=-1 WHERE ChannelId=$id AND Id<>$shorts",
+            ("$id", channelId), ("$shorts", Playlist.ShortsId));
         for (int i = 0; i < playlists.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var p = playlists[i];
+            if (p.IsShorts) throw new InvalidDataException("Список Shorts обновляется отдельно.");
             Execute(tx, """
                 INSERT INTO Playlists(ChannelId,Id,Title,Thumbnail,Position) VALUES($channel,$id,$title,$image,$position)
                 ON CONFLICT(ChannelId,Id) DO UPDATE SET Title=excluded.Title, Position=excluded.Position,
@@ -274,6 +278,32 @@ internal sealed partial class CatalogStore
         token.ThrowIfCancellationRequested();
         tx.Commit();
     }
+
+    public bool ShortsLoaded(string channelId)
+    {
+        using var db = Open();
+        using var cmd = Command(db, "SELECT 1 FROM Playlists WHERE ChannelId=$c AND Id=$s AND Updated IS NOT NULL",
+            ("$c", channelId), ("$s", Playlist.ShortsId));
+        return cmd.ExecuteScalar() != null;
+    }
+
+    internal Channel? ShortsChannel(string videoId)
+    {
+        using var db = Open();
+        using var cmd = Command(db, """
+            SELECT c.Id,c.Name,c.Avatar FROM VideoLinks l JOIN Channels c ON c.Id=l.ChannelId
+            WHERE l.VideoId=$id AND l.PlaylistId=$shorts LIMIT 1
+            """, ("$id", videoId), ("$shorts", Playlist.ShortsId));
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? new(reader.GetString(0), reader.GetString(1), reader[2] as string) : null;
+    }
+
+    // Keep an independent list, profile and watch under the channel's existing foreign keys.
+    static void EnsureShorts(SqliteTransaction tx, string channelId) =>
+        Execute(tx, """
+            INSERT OR IGNORE INTO Playlists(ChannelId,Id,Title,Position)
+            SELECT Id,$shorts,'Shorts',0 FROM Channels WHERE Id=$channel
+            """, ("$channel", channelId), ("$shorts", Playlist.ShortsId));
 
     public void SavePage(Page page, CancellationToken token)
     {
@@ -296,10 +326,16 @@ internal sealed partial class CatalogStore
         IReadOnlyList<Video> videos, bool complete, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (playlist != null && videos.Count == 0)
+        if (playlist is { IsShorts: true })
         {
-            using var previous = Command(db, "SELECT 1 FROM VideoLinks WHERE ChannelId=$c AND PlaylistId=$p LIMIT 1",
-                ("$c", channel.Id), ("$p", playlist.Id));
+            if (!complete || channel is not Channel || playlist.ShortsChannelId != channel.Id)
+                throw new InvalidDataException("Вкладка Shorts не соответствует каналу.");
+            EnsureShorts(db, channel.Id);
+        }
+        if (videos.Count == 0 && complete)
+        {
+            using var previous = Command(db, "SELECT 1 FROM VideoLinks WHERE ChannelId=$c AND PlaylistId IS $p LIMIT 1",
+                ("$c", channel.Id), ("$p", playlist?.Id));
             if (previous.ExecuteScalar() != null)
                 throw new InvalidDataException("Получен пустой ответ. Предыдущий список сохранён.");
         }
@@ -339,7 +375,7 @@ internal sealed partial class CatalogStore
         foreach (var v in videos.DistinctBy(v => v.Id))
         {
             token.ThrowIfCancellationRequested();
-            var author = v.Author ?? (playlist == null ? channel.Name : null);
+            var author = v.Author ?? (playlist is null or { IsShorts: true } ? channel.Name : null);
             upsert.Parameters["$id"].Value = v.Id;
             upsert.Parameters["$title"].Value = v.Title;
             upsert.Parameters["$seconds"].Value = (object?)v.Seconds ?? DBNull.Value;

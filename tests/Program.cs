@@ -76,6 +76,7 @@ static partial class Program
         CheckPreviewStore(root);
         CheckFormats(root);
         CheckAudio(root).GetAwaiter().GetResult();
+        CheckShorts(root).GetAwaiter().GetResult();
         CheckBatchStore(root);
         CheckAppUpdates(root).GetAwaiter().GetResult();
         CheckDirectPlaylists(root);
@@ -118,6 +119,7 @@ static partial class Program
                         await CheckSingleDownloads(root);
                         await CheckFormatWindows(root);
                         await CheckAudioWindows(root);
+                        await CheckShortsWindows(root);
                         await CheckPlaylistWindow(root);
                         await CheckBatchWindow(root);
                         await CheckReleaseWindow(root);
@@ -752,11 +754,9 @@ static partial class Program
             ui.DarkChoice.IsChecked = true;
             Paste("m.youtube.com/shorts/abcdefghijk?si=ignore");
             Check(ui.LinkHint.Text.Contains("Shorts") && ui.AddButton.IsEnabled, "Shorts hint before submit");
-            KeyInField(Key.Enter);
-            while (ui.Videos.SelectedItem is not Video clip || clip.Id != video.Id || !ui.DownloadButton.IsEnabled)
-                await Task.Delay(30, timeout.Token);
-            Check(field.Text == "" && ui.SearchBox.Text == video.Id && ui.Videos.Items.Count == 1,
-                  "Shorts and watch links open the same local video");
+            OpenCard(ui, ui.AddButton, card => Check(card.VideoId == video.Id && card.VideoTitle.Text == video.Title &&
+                card.Confirm.IsEnabled, "Shorts link opens the same local video by exact ID in the single-video card"));
+            Check(db.Jobs().Count == 0, "Closing a cached Shorts card does not enqueue a video");
             Paste(mixed);
             Snapshot(ui, root, "link-choice-small");
             Check(ui.LinkChoices.ActualWidth > 0 && field.ActualWidth > 180 &&

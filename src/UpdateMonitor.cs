@@ -24,6 +24,8 @@ internal sealed class UpdateMonitor(CatalogStore store, ScanSource scan, Func<Da
         if (watch.Source is PlaylistSource direct)
             return await engine.ReadPlaylistAsync(direct.PlaylistId, token);
         var channel = (Channel)watch.Source;
+        if (watch.Playlist is { IsShorts: true })
+            return new(await engine.ReadShortsAsync(channel, token), true);
         if (watch.Playlist == null)
         {
             var page = await engine.ReadPageAsync(channel.Url, token);
