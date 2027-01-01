@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace YtDlpManager;
@@ -98,11 +99,18 @@ internal static class DownloadPaths
         return $"{name} [{job.VideoId}].%(ext)s";
     }
 
-    // Two combined formats can share the same filename and extension. Never append a different stream to a .part file.
+    // IDs can be reassigned to another language or encoding. Keep estimates out of the resume key.
     public static string? StreamFolder(DownloadJob job)
     {
         if (job.Profile?.Streams is not { } choice) return null;
-        var key = SHA256.HashData(Encoding.UTF8.GetBytes(choice.Selector));
+        static object? Track(FormatTrack? t) => t == null ? null : new
+        {
+            t.Id, t.Ext, t.VideoCodec, t.AudioCodec, t.Width, t.Height, t.Fps, t.Language
+        };
+        var key = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            job.VideoId, Video = Track(choice.Video), Audio = Track(choice.Audio)
+        }));
         return Path.Combine(job.Folder, ".fmt-" + Convert.ToHexStringLower(key.AsSpan(0, 6)));
     }
 

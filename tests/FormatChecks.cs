@@ -78,6 +78,13 @@ static partial class Program
             DownloadPaths.StreamFolder(preview with { Profile = profile }) == null &&
             YtDlp.DownloadOptions(preview).Contains("temp:" + stage),
             "Formats do not resume partial files from another selection");
+        string? StageFor(StreamChoice streams) =>
+            DownloadPaths.StreamFolder(preview with { Profile = profile with { Streams = streams } });
+        Check(stage != StageFor(mixed with { Audio = opus with { Language = "ru" } }) &&
+            stage != StageFor(mixed with { Video = mp4 with { VideoCodec = "av01" } }),
+            "Formats isolate partial files when the same IDs now mean a different track");
+        Check(stage == StageFor(mixed with { Video = mp4 with { Bytes = 1000000 } }),
+            "Formats changing size estimates do not interrupt a valid resume");
         Check(DownloadPaths.PreviewPath(preview).EndsWith(".mkv") && db.ConfirmVideo(item, dir, snapshot).Added &&
             !db.ConfirmVideo(item, dir, profile).Added, "Formats preview matches merged file and preserves the ID reservation");
         var reopened = new CatalogStore(dir);
