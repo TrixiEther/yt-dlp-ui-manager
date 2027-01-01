@@ -172,18 +172,30 @@ public sealed class YtDlp
     internal static string PreviewCommand(DownloadJob job) =>
         "yt-dlp.exe " + string.Join(" ", ProcessArguments(DownloadOptions(job)).Select(QuoteForPowerShell));
 
+    internal static void CheckTools(DownloadProfile profile)
+    {
+        if (profile.Streams != null || profile.AudioFormat != null)
+            profile.CheckTools(Locate("ffmpeg.exe") != null,
+                profile.AudioFormat is "mp3" or "opus" && Locate("ffprobe.exe") != null);
+    }
+
     internal async Task<string> DownloadAsync(DownloadJob job, IProgress<Transfer> progress, CancellationToken token)
     {
         var args = DownloadOptions(job);
+        if (job.Profile != null) CheckTools(job.Profile);
         if (job.Profile?.Streams is { } choice)
         {
-            job.Profile.CheckTools(Locate("ffmpeg.exe") != null);
             progress.Report(new Transfer("Проверяем выбранные потоки…", null));
             var fresh = await ReadSingleAsync(job.VideoId, token);
             if (!choice.Available(fresh.Formats)) throw new EngineException(Problem.Format);
         }
         Directory.CreateDirectory(job.Folder);
-        var output = await RunAsync(args, progress, token);
+        string output;
+        try { output = await RunAsync(args, progress, token); }
+        catch (EngineException ex) when (job.IsAudio && ex.Problem == Problem.Format)
+        {
+            throw new EngineException(Problem.AudioMissing);
+        }
         var file = CompletedFile(output, job.Folder);
         if (DownloadPaths.StreamFolder(job) is { } temp)
         {
@@ -210,7 +222,7 @@ public sealed class YtDlp
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)
             || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),
                 StringComparison.OrdinalIgnoreCase) || !File.Exists(path) || new FileInfo(path).Length == 0)
-            throw new IOException("Не удалось найти готовый видеофайл в выбранной папке.");
+            throw new IOException("Не удалось найти готовый файл в выбранной папке.");
         return path;
     }
 
@@ -297,6 +309,8 @@ public sealed class YtDlp
             if (reason.Contains("does not have a videos tab", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("На канале нет вкладки «Видео». В этой версии доступны обычные публикации.");
             // Only fixed messages may leave the adapter for proxied requests.
+            if (args.Contains("--extract-audio") && reason.Contains("Postprocessing:", StringComparison.OrdinalIgnoreCase))
+                throw new EngineException(Problem.AudioProcessing);
             var problem = Failures.Classify(reason, proxy.Enabled);
             if (problem != Problem.Other) throw new EngineException(problem);
             throw new InvalidOperationException(reason);

@@ -253,7 +253,7 @@ internal sealed partial class CatalogStore
         if (state == DownloadState.Completed)
         {
             if (file == null) throw new InvalidDataException("Путь к файлу не получен.");
-            DownloadPaths.CheckMedia(file, job.VideoId);
+            DownloadPaths.CheckMedia(file, job);
         }
         using var db = Open();
         using var tx = db.BeginTransaction();
@@ -290,13 +290,15 @@ internal sealed partial class CatalogStore
 
     public void Retry(DownloadJob job, bool replaceMissing = false, DownloadProfile? overrideProfile = null)
     {
+        if (job.Profile == null && job.AudioFormat is { } audio)
+            overrideProfile ??= DownloadProfile.Best with { AudioFormat = audio };
         overrideProfile?.Arguments();
         using var db = Open();
         using var tx = db.BeginTransaction();
         var found = Protected(tx, job.VideoId);
         if (found != null && !(replaceMissing && found.Id == job.Id && found.FilePath != null
             && DownloadPaths.Inspect(found.FilePath) == FileState.Missing))
-            throw new InvalidOperationException("Видео уже в очереди или сохранено. Проверьте историю.");
+            throw new InvalidOperationException("Запись уже в очереди или истории. " + DownloadJob.SharedId);
         if (!job.Retryable && !replaceMissing) throw new InvalidOperationException("Повтор недоступен.");
         var folder = job.Folder;
         if (job.Imported && job.Folder == job.Root)
@@ -315,7 +317,7 @@ internal sealed partial class CatalogStore
 
     public void Relink(DownloadJob job, string path)
     {
-        DownloadPaths.CheckMedia(path, job.VideoId);
+        DownloadPaths.CheckMedia(path, job);
         using var db = Open();
         using var tx = db.BeginTransaction();
         if (Protected(tx, job.VideoId)?.Id != job.Id)

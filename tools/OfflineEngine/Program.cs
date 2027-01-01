@@ -107,6 +107,33 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
         }
     }
 
+    if (id.StartsWith("Audio_") && args.Contains("--no-simulate") && args.Contains("--no-overwrites")
+        && args.Contains("--no-post-overwrites") && !args.Contains("--remux-video") && args.Count(a => a == "-f") == 1)
+    {
+        if (id == "Audio_00002" && args.Contains("ba[ext=m4a]"))
+        {
+            Console.Error.WriteLine("ERROR: Requested format is not available");
+            return 1;
+        }
+        if (id == "Audio_00003" && args.Contains("--extract-audio") && args.Contains("mp3"))
+        {
+            Console.Error.WriteLine("ERROR: Postprocessing: audio conversion failed " + args[^1]);
+            return 1;
+        }
+        if (id is not ("Audio_00001" or "Audio_00004") || !args.Contains("ba[ext=m4a]") ||
+            args.Contains("--extract-audio") || args.Count(a => a == "-P") != 2) return 1;
+        var target = Path.GetFullPath(args[Array.IndexOf(args, "-P") + 1]);
+        var checks = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "checks"));
+        var relative = Path.GetRelativePath(checks, target).Split(Path.DirectorySeparatorChar);
+        if (relative is not [var run, "audio-ui", "output", "Тест", "Без плейлиста"] ||
+            !Guid.TryParseExact(run, "N", out _)) return 1;
+        var file = Path.Combine(target, $"Лекция [{id}]." + (id == "Audio_00001" ? "m4a" : "mp4"));
+        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+            stream.Write("test data"u8);
+        Console.WriteLine("DL_FILE:" + JsonSerializer.Serialize(file));
+        return 0;
+    }
+
     if (id == "FmtTest_001" && args.Contains("--no-simulate") && args.Count(a => a == "-f") == 1
         && !args.Contains("--remux-video") && args.Contains("--no-overwrites") && args.Contains("-P"))
     {

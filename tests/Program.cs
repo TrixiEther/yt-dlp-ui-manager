@@ -75,6 +75,7 @@ static partial class Program
         CheckStore(root, page);
         CheckPreviewStore(root);
         CheckFormats(root);
+        CheckAudio(root).GetAwaiter().GetResult();
         CheckBatchStore(root);
         CheckAppUpdates(root).GetAwaiter().GetResult();
         CheckDirectPlaylists(root);
@@ -116,6 +117,7 @@ static partial class Program
                     {
                         await CheckSingleDownloads(root);
                         await CheckFormatWindows(root);
+                        await CheckAudioWindows(root);
                         await CheckPlaylistWindow(root);
                         await CheckBatchWindow(root);
                         await CheckReleaseWindow(root);

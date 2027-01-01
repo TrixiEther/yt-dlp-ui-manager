@@ -36,6 +36,7 @@ public partial class MainWindow
             ProfilePicker.SelectedIndex = once != null || saved.Selected == null ? 0
                 : options.FindIndex(o => !o.Inherited && o.Profile.Id == saved.Selected.Id);
             ProfileSummary.Text = ActiveProfile?.Description;
+            UpdateDownloadAction();
             ProfilePicker.ToolTip = ProfilePicker.SelectedItem + Environment.NewLine + ProfileSummary.Text + Environment.NewLine +
                 (scope.IsGlobal ? "Используется везде, где не задан свой профиль." : "Выбор сохраняется для этого списка.");
         }

@@ -42,7 +42,7 @@ public partial class MainWindow
         if (inputLink is { Playlist: null, Kind: LinkKind.Video or LinkKind.Shorts or LinkKind.Live } link &&
             byVideo.TryGetValue(link.Id, out var job))
         {
-            hint += $"  ·  {job.Label}";
+            hint += $"  ·  {job.Label}" + (job.IsAudio ? "  ·  " + DownloadProfile.FormatLabel(job.AudioFormat!) : "");
             AddLabel.Text = job.Active ? "К очереди" : "В историю";
         }
         ShowLinkHint(hint, inputLink == null);
@@ -188,10 +188,10 @@ public partial class MainWindow
         if (!byVideo.TryGetValue(id, out var job)) return false;
         ChannelInput.Clear();
         ShowDownloads(!job.Active, job.Id);
-        string message = added ? "Видео добавлено в очередь."
-            : job.Active ? "Это видео уже в очереди."
+        string message = added ? (job.IsAudio ? "Аудио добавлено в очередь." : "Видео добавлено в очередь.")
+            : job.Active ? "Уже в очереди. " + DownloadJob.SharedId
             : job.Retryable ? "Предыдущая попытка не завершена. Для новой загрузки нажмите «Повторить»."
-            : "Видео уже есть в истории. Повторная загрузка не запущена.";
+            : "Уже есть в истории. " + DownloadJob.SharedId;
         NotifyDownloads(message + (job.Active && queue?.Paused == true ? " Очередь на паузе." : ""));
         return true;
     }
@@ -257,6 +257,6 @@ public partial class MainWindow
         SyncDownloads();
         if (dialog.Added) queue.Wake();
         if (fromLink) ShowLinkedJob(item.Video.Id, dialog.Added);
-        else SetStatus(dialog.Added ? "Видео добавлено в очередь." : "Видео уже в очереди или истории.");
+        else SetStatus(dialog.Added ? "Задание добавлено в очередь." : "Уже в очереди или истории. " + DownloadJob.SharedId);
     }
 }

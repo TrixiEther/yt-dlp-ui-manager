@@ -32,6 +32,7 @@ public partial class BatchWindow : Window
         if (!profiles.Items.Contains(selected)) profiles.Items.Insert(0, selected);
         Profiles.ItemsSource = profiles.Items;
         Profiles.SelectedItem = selected;
+        Profiles.SelectionChanged += (_, _) => UpdateSummary();
         RootFolder.Text = root;
         RootFolder.TextChanged += (_, _) => UpdateSummary();
         Links.TextChanged += (_, _) => ParseInput();
@@ -135,7 +136,7 @@ public partial class BatchWindow : Window
         Settings.Visibility = Edit.Visibility = Visibility.Visible;
         Heading.Text = request.IsCancellationRequested ? "Проверка остановлена" : "Выберите видео";
         Totals.Text = $"Ошибок — {rows.Count(r => r.Error)}   ·   Повторов — {rows.Count(r => r.State == BatchStatus.Duplicate)}";
-        Hint.Text = "У каналов и плейлистов отметьте нужные ролики вручную. Каналы и подписки не добавляются.";
+        Hint.Text = "Отметьте нужные ролики вручную. Каналы и подписки не добавляются. " + DownloadJob.SharedId;
         Action.Content = "В очередь";
         UpdateSummary();
         Entries.Focus();
@@ -150,7 +151,13 @@ public partial class BatchWindow : Window
         try
         {
             DownloadPaths.Root(RootFolder.Text);
+            YtDlp.CheckTools(SelectedProfile);
             Warn("");
+        }
+        catch (InvalidOperationException ex)
+        {
+            Warn(ex.Message);
+            Action.IsEnabled = false;
         }
         catch (Exception)
         {
