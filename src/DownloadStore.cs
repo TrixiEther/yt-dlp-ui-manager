@@ -288,8 +288,9 @@ internal sealed partial class CatalogStore
         tx.Commit();
     }
 
-    public void Retry(DownloadJob job, bool replaceMissing = false)
+    public void Retry(DownloadJob job, bool replaceMissing = false, DownloadProfile? overrideProfile = null)
     {
+        overrideProfile?.Arguments();
         using var db = Open();
         using var tx = db.BeginTransaction();
         var found = Protected(tx, job.VideoId);
@@ -305,9 +306,10 @@ internal sealed partial class CatalogStore
         }
         Execute(tx, """
             INSERT INTO Downloads(VideoId,Title,Thumbnail,Channel,Playlist,Root,Folder,State,ProfileJson,Published,Author,Seconds)
-            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued',ProfileJson,Published,Author,Seconds
+            SELECT VideoId,Title,Thumbnail,Channel,Playlist,Root,$folder,'Queued',COALESCE($profile,ProfileJson),Published,Author,Seconds
             FROM Downloads WHERE Id=$id
-            """, ("$id", job.Id), ("$folder", folder));
+            """, ("$id", job.Id), ("$folder", folder),
+            ("$profile", overrideProfile == null ? null : JsonSerializer.Serialize(overrideProfile)));
         tx.Commit();
     }
 

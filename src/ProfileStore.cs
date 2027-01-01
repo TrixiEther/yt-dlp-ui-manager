@@ -35,6 +35,7 @@ internal sealed partial class CatalogStore
 
     static void WriteProfile(SqliteTransaction tx, DownloadProfile item)
     {
+        if (item.Streams != null) throw new ArgumentException("Выбор потоков действует только для одного задания.");
         item.Arguments();
         try
         {

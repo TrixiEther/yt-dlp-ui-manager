@@ -233,7 +233,7 @@ public partial class MainWindow
     {
         if (queue == null) return;
         var once = oneTimeProfile is { } profile ? profile with { Name = "Разовые настройки" } : null;
-        var dialog = new SingleVideoWindow(store, item, Folder.Text, once ?? ActiveProfile, thumbnails, theme.Choice)
+        var dialog = new SingleVideoWindow(store, item, Folder.Text, once ?? ActiveProfile, thumbnails, theme.Choice, engine: engine)
             { Owner = this };
         if (dialog.ShowDialog() != true)
         {

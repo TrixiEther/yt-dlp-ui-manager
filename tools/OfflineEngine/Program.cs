@@ -70,6 +70,15 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
     {
         switch (id)
         {
+            case "FmtTest_001" when args.Contains("--no-check-formats") && !args.Contains("--no-simulate") && !args.Contains("-o"):
+                Console.WriteLine("""
+                    {"id":"FmtTest_001","title":"Тест форматов","channel":"Тест","formats":[
+                      {"format_id":"22","ext":"mp4","width":1280,"height":720,"fps":30,"vcodec":"avc1","acodec":"mp4a","filesize_approx":33000000},
+                      {"format_id":"18","ext":"mp4","width":640,"height":360,"fps":30,"vcodec":"avc1","acodec":"mp4a","filesize":20000000},
+                      {"format_id":"137","ext":"mp4","height":1080,"fps":60,"vcodec":"avc1","acodec":"none"},
+                      {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128,"language":"ru"}]}
+                    """);
+                return 0;
             case "Single_0001":
             case "Single_0005":
             case "Single_0008":
@@ -96,6 +105,28 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
                 Console.Error.WriteLine("ERROR: Unexpected details " + args[^1]);
                 return 1;
         }
+    }
+
+    if (id == "FmtTest_001" && args.Contains("--no-simulate") && args.Count(a => a == "-f") == 1
+        && !args.Contains("--remux-video") && args.Contains("--no-overwrites") && args.Contains("-P"))
+    {
+        var format = args[Array.IndexOf(args, "-f") + 1];
+        if (format == "22")
+        {
+            Console.Error.WriteLine("ERROR: Requested format is not available");
+            return 1;
+        }
+        if (format != "18") return 1;
+        var target = Path.GetFullPath(args[Array.IndexOf(args, "-P") + 1]);
+        var checks = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "checks"));
+        var relative = Path.GetRelativePath(checks, target).Split(Path.DirectorySeparatorChar);
+        if (relative is not [var run, "formats-ui", "output", "Тест", "Без плейлиста"] ||
+            !Guid.TryParseExact(run, "N", out _)) return 1;
+        var file = Path.Combine(target, "Fixture [FmtTest_001].mp4");
+        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+            stream.Write("test data"u8);
+        Console.WriteLine("DL_FILE:" + JsonSerializer.Serialize(file));
+        return 0;
     }
 
     if (id == "Single_0005" && args.Contains("--no-simulate"))

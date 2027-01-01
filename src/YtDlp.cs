@@ -51,7 +51,7 @@ public sealed class YtDlp
         string json;
         try
         {
-            json = await MetadataAsync(["--no-playlist", "--simulate", "--dump-single-json", "--",
+            json = await MetadataAsync(["--no-playlist", "--simulate", "--no-check-formats", "--dump-single-json", "--",
                 YouTube.WatchUrl(videoId)], token).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex is not EngineException)
@@ -135,7 +135,9 @@ public sealed class YtDlp
         "--no-simulate", "--no-playlist", "--no-overwrites", "--windows-filenames",
         "--match-filters", "!is_live & live_status!=?is_upcoming",
         .. (job.Profile ?? DownloadProfile.Best).Arguments(),
-        "-P", job.Folder, "-o", DownloadPaths.Template(job),
+        "-P", job.Folder,
+        .. (DownloadPaths.StreamFolder(job) is { } temp ? new[] { "-P", "temp:" + temp } : []),
+        "-o", DownloadPaths.Template(job),
         "--progress", "--newline", "--progress-delta", "0.3",
         "--progress-template", "download:" + ProgressPrefix + "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
         "--progress-template", "postprocess:" + Processing,
@@ -173,13 +175,26 @@ public sealed class YtDlp
     internal async Task<string> DownloadAsync(DownloadJob job, IProgress<Transfer> progress, CancellationToken token)
     {
         var args = DownloadOptions(job);
+        if (job.Profile?.Streams is { } choice)
+        {
+            job.Profile.CheckTools(Locate("ffmpeg.exe") != null);
+            progress.Report(new Transfer("Проверяем выбранные потоки…", null));
+            var fresh = await ReadSingleAsync(job.VideoId, token);
+            if (!choice.Available(fresh.Formats)) throw new EngineException(Problem.Format);
+        }
         Directory.CreateDirectory(job.Folder);
         var output = await RunAsync(args, progress, token);
         var file = CompletedFile(output, job.Folder);
+        if (DownloadPaths.StreamFolder(job) is { } temp)
+        {
+            // Only remove an empty staging directory. Never delete resumable or unrelated files.
+            try { Directory.Delete(temp, recursive: false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
         if (DownloadPaths.IdFromPath(file) != job.VideoId)
             throw new InvalidDataException("Идентификатор итогового файла не совпадает с заданием.");
-        if (job.Profile is { Container: not "auto" } profile &&
-            !Path.GetExtension(file).Equals("." + profile.Container, StringComparison.OrdinalIgnoreCase))
+        if (job.Profile is { OutputContainer: not "auto" } profile &&
+            !Path.GetExtension(file).Equals("." + profile.OutputContainer, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("yt-dlp не создал запрошенный контейнер. Проверьте установку FFmpeg.");
         return file;
     }

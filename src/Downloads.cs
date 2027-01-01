@@ -1,5 +1,7 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace YtDlpManager;
@@ -22,6 +24,7 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public string? AutomaticInfo => Schedule == null ? null : "Авто  ·  " + Schedule.Summary
         + $"  ·  Резерв {Schedule.ReserveGiB} ГиБ" + (Active && RetryAt != null ? $"  ·  Повтор в {RetryAt.Value.ToLocalTime():HH:mm}" : "");
     public string ProfileLabel => Profile == null || Imported ? ""
+        : Profile.Streams is { } streams ? $"{streams.Summary}  ·  {Profile.Name}"
         : Profile.Name == DownloadProfile.HeightLabel(Profile.MaxHeight) ? Profile.Description
         : $"{Profile.Name}  ·  {Profile.Description}";
     public bool Active => State is DownloadState.Queued or DownloadState.Running;
@@ -91,13 +94,29 @@ internal static class DownloadPaths
 
     public static string Template(DownloadJob job)
     {
-        var name = Segment(job.Title, Math.Clamp(235 - job.Folder.Length - 20, 10, 110));
+        var folder = StreamFolder(job) ?? job.Folder;
+        var name = Segment(job.Title, Math.Clamp(235 - folder.Length - 20, 10, 110));
         return $"{name} [{job.VideoId}].%(ext)s";
+    }
+
+    // IDs can be reassigned to another language or encoding. Keep estimates out of the resume key.
+    public static string? StreamFolder(DownloadJob job)
+    {
+        if (job.Profile?.Streams is not { } choice) return null;
+        static object? Track(FormatTrack? t) => t == null ? null : new
+        {
+            t.Id, t.Ext, t.VideoCodec, t.AudioCodec, t.Width, t.Height, t.Fps, t.Language
+        };
+        var key = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            job.VideoId, Video = Track(choice.Video), Audio = Track(choice.Audio)
+        }));
+        return Path.Combine(job.Folder, ".fmt-" + Convert.ToHexStringLower(key.AsSpan(0, 6)));
     }
 
     public static string PreviewPath(DownloadJob job) =>
         job.FilePath ?? Path.Combine(job.Folder, Template(job).Replace("%(ext)s",
-            job.Profile?.Container is null or "auto" ? "<формат>" : job.Profile.Container));
+            job.Profile?.OutputContainer is null or "auto" ? "<формат>" : job.Profile.OutputContainer));
 
     public static string? IdFromPath(string path)
     {

@@ -74,6 +74,7 @@ static partial class Program
         File.Delete(path);
         CheckStore(root, page);
         CheckPreviewStore(root);
+        CheckFormats(root);
         CheckBatchStore(root);
         CheckAppUpdates(root).GetAwaiter().GetResult();
         CheckDirectPlaylists(root);
@@ -114,6 +115,7 @@ static partial class Program
                     if (args.Contains("--video-fixture"))
                     {
                         await CheckSingleDownloads(root);
+                        await CheckFormatWindows(root);
                         await CheckPlaylistWindow(root);
                         await CheckBatchWindow(root);
                         await CheckReleaseWindow(root);

@@ -277,11 +277,21 @@ public partial class MainWindow
                 case "stop" when queue?.Current != null:
                     queue.Cancel(queue.Current);
                     break;
-                case "retry" or "replace" when job != null && queue != null:
+                case "retry" or "replace" or "formats" when job != null && queue != null:
                     if (action == "replace" && MessageBox.Show(this,
                         $"Скачать «{job.Title}» заново? Убедитесь, что файл не был перемещён.",
                         "Файл отсутствует", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                    store.Retry(job, action == "replace");
+                    DownloadProfile? selected = null;
+                    if (action == "formats")
+                    {
+                        if (!job.Retryable || engine == null) return;
+                        var formats = new FormatWindow(job.Title, job.Profile ?? DownloadProfile.Best, theme.Choice,
+                            token => engine.ReadSingleAsync(job.VideoId, token), YtDlp.Locate("ffmpeg.exe") != null, retry: true)
+                            { Owner = this };
+                        if (formats.ShowDialog() != true) return;
+                        selected = formats.Selection;
+                    }
+                    store.Retry(job, action == "replace", selected);
                     SyncDownloads();
                     Transfers.Select(false);
                     queue.Wake();

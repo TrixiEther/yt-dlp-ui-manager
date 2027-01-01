@@ -8,6 +8,11 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
     bool Metadata = false, string Subtitles = "off", string Languages = "ru,en", bool AutoSubs = false,
     string Rate = "", string Flags = "")
 {
+    // Only the queue snapshot may override the profile's height and container.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StreamChoice? Streams { get; init; }
+    internal string OutputContainer => Streams?.Container ?? Container;
+
     public static readonly DownloadProfile Best = new("best", "Лучшее доступное");
     public static readonly DownloadProfile[] Defaults =
     [
@@ -29,7 +34,13 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
             throw new ArgumentException("Проверьте качество, формат и режим субтитров.");
 
         List<string> args = [];
-        if (MaxHeight != 0 || Container != "auto")
+        if (Streams is { } choice)
+        {
+            choice.Validate();
+            args.AddRange(["-f", choice.Selector]);
+            if (choice.Audio != null) args.AddRange(["--merge-output-format", choice.Container]);
+        }
+        else if (MaxHeight != 0 || Container != "auto")
         {
             // Apply the same strict cap to both separate streams and a combined fallback.
             string cap = MaxHeight == 0 ? "" : $"[height<={MaxHeight}]";
@@ -37,7 +48,7 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
             string audio = Container switch { "mp4" => "[ext=m4a]", "webm" => "[ext=webm]", _ => "" };
             args.AddRange(["-f", $"bv*{cap}{video}+ba{audio}/b{cap}{video}"]);
         }
-        if (Container != "auto")
+        if (Streams == null && Container != "auto")
             args.AddRange(["--merge-output-format", Container, "--remux-video", Container]);
         if (Metadata) args.AddRange(["--embed-metadata", "--no-embed-info-json"]);
         if (Subtitles != "off")
@@ -57,10 +68,20 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
             args.AddRange(["--limit-rate", Rate]);
         }
         var extra = ExtraFlags.Parse(Flags);
-        if (Container == "webm" && extra.Contains("--embed-thumbnail"))
+        if (OutputContainer == "webm" && extra.Contains("--embed-thumbnail"))
             throw new ArgumentException("Для WebM используйте --write-thumbnail, чтобы сохранить обложку отдельно.");
         args.AddRange(extra);
         return args.ToArray();
+    }
+
+    internal void CheckTools(bool hasFFmpeg)
+    {
+        if (Streams == null || hasFFmpeg) return;
+        if (Streams.Audio != null)
+            throw new InvalidOperationException("Для объединения нужен FFmpeg. Выберите готовый файл или установите FFmpeg.");
+        if (Metadata || Subtitles is "embed" or "both" ||
+            ExtraFlags.Parse(Flags).Any(f => f is "--embed-chapters" or "--embed-thumbnail"))
+            throw new InvalidOperationException("Для встраивания данных нужен FFmpeg. Выберите профиль без встраивания.");
     }
 }
 
