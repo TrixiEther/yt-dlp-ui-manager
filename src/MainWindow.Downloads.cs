@@ -154,7 +154,8 @@ public partial class MainWindow
         DownloadIcon.Text = existing ? "\uE8A7" : "\uE896";
         DownloadButton.IsEnabled = operation == null && filtering == null && !searchDelay.IsEnabled &&
             (existing || (queue != null && Videos.SelectedItems.Cast<Video>().Any(v => v.CanDownload)));
-        Destination.Text = existing ? job!.Location : video == null ? "" :
+        Destination.Text = existing ? (job!.IsAudio != (ActiveProfile?.AudioFormat != null)
+            ? DownloadJob.SharedId + "  " : "") + job.Location : video == null ? "" :
             $"→  {SelectedSource?.Name ?? (count > 1 ? "Канал автора" : video.Author ?? "Канал автора")}  /  {currentPlaylist?.Title ?? "Без плейлиста"}";
     }
 
@@ -182,12 +183,13 @@ public partial class MainWindow
             var chosen = Videos.SelectedItems.Cast<Video>().Select(v => v.Id).ToHashSet();
             var root = DownloadPaths.Root(Folder.Text);
             var profile = oneTimeProfile == null ? ActiveProfile : oneTimeProfile with { Name = "Разовые настройки" };
+            if (profile != null) YtDlp.CheckTools(profile);
             var (added, skipped) = store.Enqueue(videos.Where(v => chosen.Contains(v.Id)), root, SelectedSource, currentPlaylist, profile);
             if (added > 0 && oneTimeProfile != null) LoadProfiles();
             Folder.Text = root;
             Save();
             SyncDownloads();
-            NotifyDownloads($"Добавлено в очередь — {added}." + (skipped > 0 ? $" Пропущено — {skipped} (дубликаты или эфиры)." : "")
+            NotifyDownloads($"Добавлено в очередь — {added}." + (skipped > 0 ? $" Пропущено — {skipped} (дубликаты или эфиры). " + DownloadJob.SharedId : "")
                 + (queue.Paused ? " Очередь на паузе." : ""));
             queue.Wake();
         }
@@ -247,9 +249,15 @@ public partial class MainWindow
                 : "Диск недоступен. Подключите его и проверьте файлы.", true);
             return;
         }
-        DownloadPaths.CheckMedia(path, job.VideoId);
-        Open(reveal ? new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
-            : new ProcessStartInfo(path) { UseShellExecute = true });
+        Open(SavedFileAction(job, reveal));
+    }
+
+    internal static ProcessStartInfo SavedFileAction(DownloadJob job, bool reveal)
+    {
+        var path = job.FilePath ?? throw new InvalidDataException("Путь к файлу не получен.");
+        DownloadPaths.CheckMedia(path, job);
+        return reveal ? new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+            : new ProcessStartInfo(path) { UseShellExecute = true };
     }
 
     async void TransferAction(string action, DownloadJob? job)
@@ -282,7 +290,17 @@ public partial class MainWindow
                         $"Скачать «{job.Title}» заново? Убедитесь, что файл не был перемещён.",
                         "Файл отсутствует", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                     DownloadProfile? selected = null;
-                    if (action == "formats")
+                    if (action == "formats" && job.IsAudio)
+                    {
+                        if (!job.Retryable) return;
+                        var item = new SingleVideo(new Video(job.VideoId, job.Title, job.Seconds, job.Thumbnail,
+                            null, null, job.Author) { Published = job.Published });
+                        var audioCard = new SingleVideoWindow(store, item, job.Root, job.Profile, thumbnails,
+                            theme.Choice, retryAudio: job) { Owner = this };
+                        if (audioCard.ShowDialog() != true) return;
+                        selected = audioCard.ProfileForJob;
+                    }
+                    else if (action == "formats")
                     {
                         if (!job.Retryable || engine == null) return;
                         var formats = new FormatWindow(job.Title, job.Profile ?? DownloadProfile.Best, theme.Choice,
@@ -307,7 +325,8 @@ public partial class MainWindow
                     break;
                 case "locate" when job != null:
                     var dialog = new OpenFileDialog { Title = "Укажите файл для «" + job.Title + "»",
-                        Filter = "Видео|*.mp4;*.webm;*.mkv;*.mov;*.avi;*.m4v;*.flv;*.3gp;*.ts;*.mpg;*.mpeg" };
+                        Filter = job.AudioFormat is { } audio ? $"Аудио|*.{audio}"
+                            : "Видео|*.mp4;*.webm;*.mkv;*.mov;*.avi;*.m4v;*.flv;*.3gp;*.ts;*.mpg;*.mpeg" };
                     if (dialog.ShowDialog(this) != true) return;
                     store.Relink(job, dialog.FileName);
                     fileCheck++;

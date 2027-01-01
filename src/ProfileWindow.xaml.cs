@@ -32,6 +32,7 @@ public partial class ProfileWindow : Window
         Quality.ItemsSource = DownloadProfile.Heights.Select(DownloadProfile.HeightLabel).ToArray();
         Container.ItemsSource = DownloadProfile.Containers.Select(DownloadProfile.FormatLabel).ToArray();
         Subtitles.ItemsSource = new[] { "Выключены", "Отдельные файлы", "Встроить в видео", "Встроить и оставить файлы" };
+        Audio.Changed += () => VideoOptions.Visibility = Audio.Format == null ? Visibility.Visible : Visibility.Collapsed;
         LoadDraft(profile);
     }
 
@@ -39,6 +40,7 @@ public partial class ProfileWindow : Window
     {
         id = profile.Id;
         ProfileName.Text = profile.Name;
+        Audio.Format = profile.AudioFormat;
         Quality.SelectedIndex = Array.IndexOf(DownloadProfile.Heights, profile.MaxHeight);
         Container.SelectedIndex = Array.IndexOf(DownloadProfile.Containers, profile.Container);
         Metadata.IsChecked = profile.Metadata;
@@ -66,7 +68,8 @@ public partial class ProfileWindow : Window
             DownloadProfile.Containers[Container.SelectedIndex], Metadata.IsChecked == true,
             DownloadProfile.SubtitleModes[Subtitles.SelectedIndex],
             string.Join(",", Languages.Text.Split(',', StringSplitOptions.TrimEntries)),
-            AutoSubs.IsChecked == true, Rate.Text.Trim().Replace(',', '.'), Flags.Text.Trim());
+            AutoSubs.IsChecked == true, Rate.Text.Trim().Replace(',', '.'), Flags.Text.Trim())
+            { AudioFormat = Audio.Format };
         item.Arguments();
         return item;
     }

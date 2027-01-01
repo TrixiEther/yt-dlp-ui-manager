@@ -50,7 +50,7 @@ public partial class RuleWindow : Window
         Maximum.Text = rule.MaxMinutes?.ToString() ?? "";
         Reserve.Text = s.ReserveGiB.ToString();
         Destination.Text = rule.Root;
-        Profile.ItemsSource = profiles.Select(p => p.Name).Prepend("Как у источника  ·  " + list.Effective.Name).ToList();
+        Profile.ItemsSource = profiles.Select(p => p.Caption).Prepend("Как у источника  ·  " + list.Effective.Caption).ToList();
         Profile.SelectedIndex = 1 + profiles.FindIndex(p => p.Id == rule.ProfileId);
         ready = true;
         Describe();

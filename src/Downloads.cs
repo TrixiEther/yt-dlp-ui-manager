@@ -23,7 +23,12 @@ internal record DownloadJob(long Id, string VideoId, string Title, string? Thumb
     public int NetworkAttempts { get; init; }
     public string? AutomaticInfo => Schedule == null ? null : "Авто  ·  " + Schedule.Summary
         + $"  ·  Резерв {Schedule.ReserveGiB} ГиБ" + (Active && RetryAt != null ? $"  ·  Повтор в {RetryAt.Value.ToLocalTime():HH:mm}" : "");
-    public string ProfileLabel => Profile == null || Imported ? ""
+    internal string? AudioFormat => Profile == null ? DownloadPaths.AudioFormat(FilePath) : Profile.AudioFormat;
+    internal bool IsAudio => AudioFormat != null;
+    internal const string SharedId = "У видео и аудио общий YouTube ID. Второй файл не создаётся.";
+    public string ProfileLabel => Imported && AudioFormat is { } audio ? $"Только аудио  ·  {DownloadProfile.FormatLabel(audio)}"
+        : Profile == null || Imported ? ""
+        : Profile.AudioFormat != null ? $"{Profile.Description}  ·  {Profile.Name}"
         : Profile.Streams is { } streams ? $"{streams.Summary}  ·  {Profile.Name}"
         : Profile.Name == DownloadProfile.HeightLabel(Profile.MaxHeight) ? Profile.Description
         : $"{Profile.Name}  ·  {Profile.Description}";
@@ -63,6 +68,18 @@ internal static class DownloadPaths
     static readonly Regex FileId = new(@"\[([a-zA-Z0-9_-]{11})\]$");
     static readonly HashSet<string> Media = new(StringComparer.OrdinalIgnoreCase)
         { ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".3gp", ".ts", ".mpg", ".mpeg" };
+    static readonly Regex Staging = new(@"(?:^|[\\/])\.fmt-[a-fA-F0-9]{12}[\\/]", RegexOptions.IgnoreCase);
+
+    public static string? AudioFormat(string? path)
+    {
+        var extension = Path.GetExtension(path.AsSpan());
+        if (extension.Length > 1)
+            foreach (var format in DownloadProfile.AudioFormats)
+                if (extension[1..].Equals(format, StringComparison.OrdinalIgnoreCase)) return format;
+        return null;
+    }
+
+    static bool IsMedia(string path) => Media.Contains(Path.GetExtension(path)) || AudioFormat(path) != null;
 
     public static string Root(string path)
     {
@@ -102,12 +119,15 @@ internal static class DownloadPaths
     // IDs can be reassigned to another language or encoding. Keep estimates out of the resume key.
     public static string? StreamFolder(DownloadJob job)
     {
-        if (job.Profile?.Streams is not { } choice) return null;
+        var choice = job.Profile?.Streams;
+        if (choice == null && !job.IsAudio) return null;
         static object? Track(FormatTrack? t) => t == null ? null : new
         {
             t.Id, t.Ext, t.VideoCodec, t.AudioCodec, t.Width, t.Height, t.Fps, t.Language
         };
-        var key = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        var key = SHA256.HashData(choice == null
+            ? JsonSerializer.SerializeToUtf8Bytes(new { job.VideoId, job.AudioFormat })
+            : JsonSerializer.SerializeToUtf8Bytes(new
         {
             job.VideoId, Video = Track(choice.Video), Audio = Track(choice.Audio)
         }));
@@ -120,7 +140,7 @@ internal static class DownloadPaths
 
     public static string? IdFromPath(string path)
     {
-        if (!Media.Contains(Path.GetExtension(path))) return null;
+        if (!IsMedia(path)) return null;
         var match = FileId.Match(Path.GetFileNameWithoutExtension(path));
         return match.Success ? match.Groups[1].Value : null;
     }
@@ -160,15 +180,18 @@ internal static class DownloadPaths
         foreach (var path in Directory.EnumerateFiles(directory, "*", options))
         {
             token.ThrowIfCancellationRequested();
-            if (Media.Contains(Path.GetExtension(path))) yield return path;
+            // Staging may contain a complete source track after a failed conversion.
+            if (IsMedia(path) && !Staging.IsMatch(path)) yield return path;
         }
     }
 
-    public static void CheckMedia(string path, string id)
+    public static void CheckMedia(string path, DownloadJob job)
     {
-        if (!Media.Contains(Path.GetExtension(path)) || Inspect(path) != FileState.Present)
-            throw new IOException("Видео недоступно или файл пуст.");
-        if (IdFromPath(path) is { } other && other != id)
+        if (!IsMedia(path) || Staging.IsMatch(path) || Inspect(path) != FileState.Present)
+            throw new IOException("Файл недоступен, пуст или ещё обрабатывается.");
+        if (IdFromPath(path) is { } other && other != job.VideoId)
             throw new InvalidDataException("В имени файла указан ID другого ролика.");
+        if (AudioFormat(path) != job.AudioFormat)
+            throw new InvalidDataException("Найден файл другого формата. " + DownloadJob.SharedId);
     }
 }

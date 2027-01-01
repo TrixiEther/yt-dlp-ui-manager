@@ -8,10 +8,14 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
     bool Metadata = false, string Subtitles = "off", string Languages = "ru,en", bool AutoSubs = false,
     string Rate = "", string Flags = "")
 {
-    // Only the queue snapshot may override the profile's height and container.
+    // Explicit video tracks belong to the queue snapshot only.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StreamChoice? Streams { get; init; }
-    internal string OutputContainer => Streams?.Container ?? Container;
+
+    // Missing in older profiles and jobs. Keep their video settings intact.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AudioFormat { get; init; }
+    internal string OutputContainer => AudioFormat ?? Streams?.Container ?? Container;
 
     public static readonly DownloadProfile Best = new("best", "Лучшее доступное");
     public static readonly DownloadProfile[] Defaults =
@@ -20,11 +24,14 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
     ];
     public static readonly int[] Heights = [0, 4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
     public static readonly string[] Containers = ["auto", "mp4", "mkv", "webm"];
+    public static readonly string[] AudioFormats = ["m4a", "mp3", "opus"];
     public static readonly string[] SubtitleModes = ["off", "files", "embed", "both"];
 
     public static string HeightLabel(int height) => height == 0 ? "Без ограничения" : $"До {height}p";
     public static string FormatLabel(string container) => container == "auto" ? "Авто" : container.ToUpperInvariant();
-    [JsonIgnore] public string Description => $"{HeightLabel(MaxHeight)}  ·  {FormatLabel(Container)}";
+    [JsonIgnore] public string Description => AudioFormat != null ? $"Только аудио  ·  {FormatLabel(AudioFormat)}"
+        : $"{HeightLabel(MaxHeight)}  ·  {FormatLabel(Container)}";
+    [JsonIgnore] public string Caption => AudioFormat == null ? Name : $"{Name}  ·  {FormatLabel(AudioFormat)}";
 
     public string[] Arguments()
     {
@@ -34,7 +41,19 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
             throw new ArgumentException("Проверьте качество, формат и режим субтитров.");
 
         List<string> args = [];
-        if (Streams is { } choice)
+        if (AudioFormat != null)
+        {
+            if (!AudioFormats.Contains(AudioFormat) || Streams != null)
+                throw new ArgumentException("Выберите формат аудио без видеопотока.");
+            // Never fall back to a video or silently change the requested file type.
+            args.AddRange(["-f", AudioFormat switch
+            {
+                "m4a" => "ba[ext=m4a]", "opus" => "ba[acodec=opus]/ba", _ => "ba"
+            }, "--no-post-overwrites"]);
+            if (AudioFormat != "m4a") args.AddRange(["--extract-audio", "--audio-format", AudioFormat]);
+            if (AudioFormat == "mp3") args.AddRange(["--audio-quality", "192K"]);
+        }
+        else if (Streams is { } choice)
         {
             choice.Validate();
             args.AddRange(["-f", choice.Selector]);
@@ -48,10 +67,10 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
             string audio = Container switch { "mp4" => "[ext=m4a]", "webm" => "[ext=webm]", _ => "" };
             args.AddRange(["-f", $"bv*{cap}{video}+ba{audio}/b{cap}{video}"]);
         }
-        if (Streams == null && Container != "auto")
+        if (AudioFormat == null && Streams == null && Container != "auto")
             args.AddRange(["--merge-output-format", Container, "--remux-video", Container]);
         if (Metadata) args.AddRange(["--embed-metadata", "--no-embed-info-json"]);
-        if (Subtitles != "off")
+        if (AudioFormat == null && Subtitles != "off")
         {
             if (string.IsNullOrWhiteSpace(Languages) || Languages.Length > 100 ||
                 !Regex.IsMatch(Languages, @"\A[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*(?:,[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*)*\z"))
@@ -70,16 +89,20 @@ internal sealed record DownloadProfile(string Id, string Name, int MaxHeight = 0
         var extra = ExtraFlags.Parse(Flags);
         if (OutputContainer == "webm" && extra.Contains("--embed-thumbnail"))
             throw new ArgumentException("Для WebM используйте --write-thumbnail, чтобы сохранить обложку отдельно.");
+        if (AudioFormat == "opus" && extra.Contains("--embed-thumbnail"))
+            throw new ArgumentException("Для Opus используйте --write-thumbnail, чтобы сохранить обложку отдельно.");
         args.AddRange(extra);
         return args.ToArray();
     }
 
-    internal void CheckTools(bool hasFFmpeg)
+    internal void CheckTools(bool hasFFmpeg, bool hasFFprobe = false)
     {
-        if (Streams == null || hasFFmpeg) return;
-        if (Streams.Audio != null)
+        if (AudioFormat is "mp3" or "opus" && (!hasFFmpeg || !hasFFprobe))
+            throw new InvalidOperationException("Для MP3 и Opus нужны FFmpeg и FFprobe в PATH. Можно выбрать исходную дорожку M4A.");
+        if (hasFFmpeg || (Streams == null && AudioFormat == null)) return;
+        if (Streams?.Audio != null)
             throw new InvalidOperationException("Для объединения нужен FFmpeg. Выберите готовый файл или установите FFmpeg.");
-        if (Metadata || Subtitles is "embed" or "both" ||
+        if (Metadata || (AudioFormat == null && Subtitles is "embed" or "both") ||
             ExtraFlags.Parse(Flags).Any(f => f is "--embed-chapters" or "--embed-thumbnail"))
             throw new InvalidOperationException("Для встраивания данных нужен FFmpeg. Выберите профиль без встраивания.");
     }

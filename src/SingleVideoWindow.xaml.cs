@@ -15,7 +15,8 @@ public partial class SingleVideoWindow : Window
     readonly Appearance appearance;
     IReadOnlyList<FormatTrack> formats;
     StreamChoice? streams;
-    DownloadProfile ProfileForJob => SelectedProfile with { Streams = streams };
+    internal DownloadProfile ProfileForJob => SelectedProfile with { Streams = streams, AudioFormat = Audio.Format };
+    readonly DownloadJob? retryAudio;
     readonly DispatcherTimer previewDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
     readonly bool inCatalog;
     bool confirming;
@@ -26,12 +27,14 @@ public partial class SingleVideoWindow : Window
     internal string VideoId => item.Video.Id;
 
     internal SingleVideoWindow(CatalogStore store, SingleVideo item, string root, DownloadProfile? selected,
-        Thumbnails images, Appearance theme, DownloadJob? existing = null, YtDlp? engine = null)
+        Thumbnails images, Appearance theme, DownloadJob? existing = null, YtDlp? engine = null,
+        DownloadJob? retryAudio = null)
     {
         this.store = store;
         this.item = item;
         formats = item.Formats;
         this.engine = engine;
+        this.retryAudio = retryAudio;
         appearance = theme;
         InitializeComponent();
         new WindowTheme(this).Apply(theme);
@@ -45,8 +48,9 @@ public partial class SingleVideoWindow : Window
         Info.Visibility = Info.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         Loaded += (_, _) =>
         {
-            if (DisplayedJob == null) Profiles.Focus();
-            else Dismiss.Focus();
+            if (DisplayedJob != null) Dismiss.Focus();
+            else if (retryAudio != null) Audio.Formats.Focus();
+            else Profiles.Focus();
             images.Show(Cover);
         };
         Closed += (_, _) => previewDelay.Stop();
@@ -77,8 +81,23 @@ public partial class SingleVideoWindow : Window
         Profiles.ItemsSource = profiles.Items;
         Formats.IsEnabled = engine != null;
         Profiles.SelectedItem = selected;
+        Audio.Format = selected.AudioFormat;
+        if (retryAudio != null)
+        {
+            Profiles.IsEnabled = RootFolder.IsEnabled = Browse.IsEnabled = Audio.OnlyAudio.IsEnabled = false;
+            AuthorActions.Visibility = Visibility.Collapsed;
+        }
         RootFolder.Text = root;
-        Profiles.SelectionChanged += (_, _) => Preview();
+        Profiles.SelectionChanged += (_, _) =>
+        {
+            Audio.Format = SelectedProfile.AudioFormat;
+            Preview();
+        };
+        Audio.Changed += () =>
+        {
+            if (Audio.Format != null) streams = null;
+            Preview();
+        };
         RootFolder.TextChanged += (_, _) =>
         {
             previewDelay.Stop();
@@ -100,7 +119,9 @@ public partial class SingleVideoWindow : Window
         Options.Visibility = AuthorActions.Visibility = Confirm.Visibility = Visibility.Collapsed;
         Dismiss.Content = "Закрыть";
         StateLabel.Text = job.Label;
-        JobProfile.Text = job.Imported ? "Добавлено с диска" : job.ProfileLabel;
+        JobProfile.Text = job.Imported && !job.IsAudio ? "Добавлено с диска" : job.ProfileLabel;
+        if (job.Active || job.State == DownloadState.Completed)
+            JobProfile.Text += "  " + DownloadJob.SharedId;
         JobProfile.Visibility = JobProfile.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         ShowPath(job);
     }
@@ -127,8 +148,15 @@ public partial class SingleVideoWindow : Window
             ProfileInfo.Visibility = streams == null ? Visibility.Visible : Visibility.Collapsed;
             FormatInfo.Text = streams == null ? "Автоматически по профилю" : $"{streams.Summary}  ·  {streams.Size}";
             var profile = ProfileForJob;
-            if (streams != null) profile.CheckTools(YtDlp.Locate("ffmpeg.exe") != null);
-            ShowPath(store.PreviewVideo(item, RootFolder.Text, profile));
+            ProfileInfo.Text = profile.Description;
+            VideoOptions.Visibility = profile.AudioFormat == null ? Visibility.Visible : Visibility.Collapsed;
+            YtDlp.CheckTools(profile);
+            if (retryAudio == null) ShowPath(store.PreviewVideo(item, RootFolder.Text, profile));
+            else
+            {
+                profile.Arguments();
+                ShowPath(retryAudio with { Profile = profile });
+            }
             Confirm.IsEnabled = true;
         }
         catch (Exception ex) { Error(ex.Message); }
@@ -154,7 +182,7 @@ public partial class SingleVideoWindow : Window
 
     void Formats_Click(object sender, RoutedEventArgs e)
     {
-        if (engine == null || DisplayedJob != null || confirming) return;
+        if (engine == null || DisplayedJob != null || confirming || Audio.Format != null) return;
         var dialog = new FormatWindow(item.Video.Title, ProfileForJob, appearance,
             token => engine.ReadSingleAsync(VideoId, token), YtDlp.Locate("ffmpeg.exe") != null, formats)
             { Owner = this };
@@ -167,7 +195,7 @@ public partial class SingleVideoWindow : Window
 
     void Browse_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "Папка для скачанного видео" };
+        var dialog = new OpenFolderDialog { Title = "Папка для загрузки" };
         if (Directory.Exists(RootFolder.Text)) dialog.InitialDirectory = RootFolder.Text;
         if (dialog.ShowDialog(this) == true) RootFolder.Text = dialog.FolderName;
     }
@@ -178,8 +206,9 @@ public partial class SingleVideoWindow : Window
         confirming = true;
         try
         {
-            Result = store.ConfirmVideo(item, RootFolder.Text, ProfileForJob,
-                AddChannel.IsChecked == true, FollowChannel.IsChecked == true);
+            if (retryAudio == null)
+                Result = store.ConfirmVideo(item, RootFolder.Text, ProfileForJob,
+                    AddChannel.IsChecked == true, FollowChannel.IsChecked == true);
             DialogResult = true;
         }
         catch (Exception ex)

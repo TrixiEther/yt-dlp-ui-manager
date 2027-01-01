@@ -72,7 +72,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel Margin="0,0,12,0">
                         <TextBlock Text="Профиль загрузки" FontWeight="SemiBold" Margin="0,0,0,5" />
-                        <ComboBox x:Name="Profiles" DisplayMemberPath="Name" AutomationProperties.Name="Профиль загрузки"
+                        <ComboBox x:Name="Profiles" DisplayMemberPath="Caption" AutomationProperties.Name="Профиль загрузки"
                                   ToolTip="{Binding SelectedItem.Description, RelativeSource={RelativeSource Self}}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1">

@@ -99,7 +99,9 @@ internal sealed class DownloadQueue : IDisposable
                 var file = await Task.Run(() => DownloadPaths.FindExisting(interrupted));
                 if (file != null && store.Jobs().Any(j => j.Id == interrupted.Id && j.State == DownloadState.Queued))
                 {
-                    store.Finish(interrupted with { State = DownloadState.Queued }, DownloadState.Completed, file);
+                    var queued = interrupted with { State = DownloadState.Queued };
+                    try { store.Finish(queued, DownloadState.Completed, file); }
+                    catch (InvalidDataException ex) { store.Finish(queued, DownloadState.Failed, error: ex.Message); }
                     Changed?.Invoke();
                 }
             }
