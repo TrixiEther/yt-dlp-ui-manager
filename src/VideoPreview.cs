@@ -15,9 +15,9 @@ internal sealed partial class CatalogStore
             One(tx, "VideoId=$v ORDER BY Id DESC", ("$v", item.Video.Id));
         if (item.Author == null) return new(job, false, false);
         using var cmd = Command(tx, """
-            SELECT EXISTS(SELECT 1 FROM Watches WHERE ChannelId=$id AND PlaylistId='')
+            SELECT EXISTS(SELECT 1 FROM Watches WHERE ChannelId=$id AND PlaylistId=$tab)
             FROM Channels WHERE Id=$id
-            """, ("$id", item.Author.Id));
+            """, ("$id", item.Author.Id), ("$tab", item.Playlist is { IsShorts: true } ? Playlist.ShortsId : ""));
         var follows = cmd.ExecuteScalar();
         return new(job, follows != null, follows is 1L);
     }
@@ -51,7 +51,7 @@ internal sealed partial class CatalogStore
                 UpsertChannel(tx, author);
                 added = author;
             }
-            if (follow) watch = Follow(tx, author.Id, null, DateTimeOffset.UtcNow);
+            if (follow) watch = Follow(tx, author.Id, item.Playlist is { IsShorts: true } ? Playlist.ShortsId : null, DateTimeOffset.UtcNow);
         }
         InsertJob(tx, item.Video, root, item.Source, item.Playlist, JsonSerializer.Serialize(profile));
         tx.Commit();

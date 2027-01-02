@@ -140,7 +140,7 @@ public partial class MainWindow
         }
 
         // Drop the alternate destination and tracking parameters before any lookup.
-        ChannelInput.Text = link.Url;
+        ChannelInput.Text = link.Kind == LinkKind.Shorts ? "https://www.youtube.com/shorts/" + link.Id : link.Url;
         ChannelInput.SelectAll();
         ChannelInput.Focus();
         try
@@ -165,9 +165,19 @@ public partial class MainWindow
             else
             {
                 if (ShowLinkedJob(link.Id)) return;
+                var shortsChannel = store.ShortsChannel(link.Id);
+                bool shorts = link.Kind == LinkKind.Shorts || shortsChannel != null;
                 if (!store.ContainsVideo(link.Id))
                 {
-                    await OpenSingleVideoAsync(link.Id);
+                    await OpenSingleVideoAsync(link.Id, shorts);
+                    return;
+                }
+                if (shorts && queue != null &&
+                    store.Search(null, null, link.Id, 1, exactId: true).Rows.FirstOrDefault() is { CanDownload: true } clip)
+                {
+                    ShowLibrary();
+                    var owner = shortsChannel ?? clip.AuthorChannel;
+                    PreviewSingle(new SingleVideo(clip, owner, owner == null ? null : Playlist.Shorts(owner.Id)), fromLink: true);
                     return;
                 }
                 HideSaved.IsChecked = false;
@@ -196,7 +206,7 @@ public partial class MainWindow
         return true;
     }
 
-    async Task OpenSingleVideoAsync(string id)
+    async Task OpenSingleVideoAsync(string id, bool shorts)
     {
         if (engine == null || queue == null)
         {
@@ -226,6 +236,7 @@ public partial class MainWindow
             return;
         }
         if (ShowLinkedJob(id)) return;
+        if (shorts && item.Author is { } author) item = item with { Playlist = Playlist.Shorts(author.Id) };
         PreviewSingle(item, fromLink: true);
     }
 

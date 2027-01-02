@@ -87,6 +87,35 @@ public sealed class YtDlp
         return YouTube.ParsePage(json);
     }
 
+    internal async Task<Page> ReadInitialPageAsync(string channelUrl, CancellationToken token)
+    {
+        try { return await ReadPageAsync(channelUrl, token).ConfigureAwait(false); }
+        catch (EngineException ex) when (ex.Problem == Problem.NoVideosTab)
+        {
+            // Shorts-only channel. Read just the channel identity, never mix the tabs.
+            var url = YouTube.ChannelUrl(channelUrl);
+            var json = await MetadataAsync(["--flat-playlist", "--simulate", "-J", "--playlist-items", "1", "--",
+                url[..^"videos".Length] + "shorts"], token).ConfigureAwait(false);
+            return new Page(YouTube.ParsePage(json).Channel, [], false);
+        }
+    }
+
+    internal async Task<List<Video>> ReadShortsAsync(Channel channel, CancellationToken token)
+    {
+        string json;
+        try
+        {
+            json = await MetadataAsync(["--flat-playlist", "--abort-on-error", "--simulate", "-J", "--",
+                YouTube.ShortsUrl(channel.Id)], token).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex is not EngineException)
+        {
+            throw new InvalidOperationException("Не удалось получить Shorts. Проверьте доступность канала и версию yt-dlp.");
+        }
+        token.ThrowIfCancellationRequested();
+        return YouTube.ParseShorts(json, channel.Id);
+    }
+
     public async Task<List<Playlist>> ReadPlaylistsAsync(Channel channel, CancellationToken token)
     {
         var url = $"https://www.youtube.com/channel/{channel.Id}/playlists";
@@ -306,8 +335,6 @@ public sealed class YtDlp
                          ?? errors.LastOrDefault() ?? $"Ошибка yt-dlp (код {process.ExitCode}).";
             if (proxy.Enabled && reason.Contains("does not have a playlists tab", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Channel does not have a playlists tab");
-            if (reason.Contains("does not have a videos tab", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("На канале нет вкладки «Видео». В этой версии доступны обычные публикации.");
             // Only fixed messages may leave the adapter for proxied requests.
             if (args.Contains("--extract-audio") && reason.Contains("Postprocessing:", StringComparison.OrdinalIgnoreCase))
                 throw new EngineException(Problem.AudioProcessing);

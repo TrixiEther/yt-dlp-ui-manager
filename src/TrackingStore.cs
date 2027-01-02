@@ -10,14 +10,15 @@ internal sealed record Watch(long Id, CatalogSource Source, Playlist? Playlist, 
     public static readonly int[] Intervals = [15, 30, 60, 180, 360, 720, 1440];
     public static readonly string[] Choices = ["15 минут", "30 минут", "1 час", "3 часа", "6 часов", "12 часов", "24 часа"];
     public int IntervalIndex => Array.IndexOf(Intervals, Minutes);
-    public string Name => Playlist?.Title ?? Source.Name;
+    public bool Shorts => Playlist is { IsShorts: true };
+    public string Name => Shorts ? $"{Source.Name} · Shorts" : Playlist?.Title ?? Source.Name;
     public bool Checking { get; init; }
     public DownloadRule? Rule { get; init; }
     public int Waiting { get; init; }
     public bool Automatic => Rule?.Enabled == true;
     public string AutomationText => Automatic ? Rule!.Schedule.Summary + $"  ·  Резерв {Rule.Schedule.ReserveGiB} ГиБ"
         + (Waiting > 0 ? $"  ·  Ждут очереди — {Waiting}" : "") : "Автозагрузка выключена";
-    public string Kind => Playlist == null ? "Канал" : Source is PlaylistSource { Owner: null } ? "Плейлист" : "Плейлист  ·  " + Source.Name;
+    public string Kind => Playlist == null || Shorts ? "Канал" : Source is PlaylistSource { Owner: null } ? "Плейлист" : "Плейлист  ·  " + Source.Name;
     public string Timing => Checking ? "Идёт проверка…" : (LastSuccess is { } time ? $"Проверено {time.ToLocalTime():dd.MM HH:mm}" : "Первая проверка ещё не завершена")
         + $"    ·    Следующая {NextCheck.ToLocalTime():dd.MM HH:mm}";
 }
@@ -69,7 +70,8 @@ internal sealed partial class CatalogStore
             var direct = r.IsDBNull(16) ? null : new PlaylistSource(r.GetString(16), r[2] as string, r[17] as string);
             CatalogSource source = direct is null ? new Channel(r.GetString(1), r.GetString(2), r[3] as string) : direct;
             result.Add(new Watch(r.GetInt64(0), source,
-                r.IsDBNull(4) ? null : new(r.GetString(4), r.GetString(5), r[6] as string) { Source = direct },
+                r.IsDBNull(4) ? null : r.GetString(4) == Playlist.ShortsId ? Playlist.Shorts(source.Id)
+                    : new(r.GetString(4), r.GetString(5), r[6] as string) { Source = direct },
                 r.GetInt32(7), r.GetBoolean(8), r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(9)),
                 r.IsDBNull(10) ? null : DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(10)),
                 DateTimeOffset.FromUnixTimeSeconds(r.GetInt64(11)), r.GetInt32(12), r[13] as string)
@@ -92,6 +94,7 @@ internal sealed partial class CatalogStore
 
     static long Follow(SqliteTransaction tx, string channelId, string? playlistId, DateTimeOffset now)
     {
+        if (playlistId == Playlist.ShortsId) EnsureShorts(tx, channelId);
         using var cmd = Command(tx, """
             INSERT INTO Watches(ChannelId,PlaylistId,NextCheck)
             SELECT $c,$p,$now WHERE ($p='' AND EXISTS(SELECT 1 FROM Channels WHERE Id=$c))
@@ -162,7 +165,8 @@ internal sealed partial class CatalogStore
         var channel = scan.Channel ?? watch.Source;
         if (channel.Id != watch.Source.Id || !scan.Complete && (baseline || watch.Playlist != null))
             throw new InvalidDataException("Проверка источника не завершена.");
-        if (scan.Videos.Count == 0 && watch.Playlist == null)
+        // An empty response cannot establish the initial baseline for a channel tab.
+        if (scan.Videos.Count == 0 && (watch.Playlist == null || watch.Shorts))
             throw new InvalidDataException("Получен пустой ответ. Предыдущий список сохранён.");
         var playlist = watch.Playlist;
         if (watch.Source is PlaylistSource direct)
@@ -183,7 +187,7 @@ internal sealed partial class CatalogStore
         using var seen = Command(tx, "INSERT OR IGNORE INTO WatchSeen VALUES($watch,$video)",
             ("$watch", watch.Id), ("$video", ""));
         // Reverse channel order so the newest publication has the highest rowid for this check.
-        IEnumerable<Video> ordered = watch.Playlist == null ? scan.Videos.Reverse() : scan.Videos;
+        IEnumerable<Video> ordered = watch.Playlist == null || watch.Shorts ? scan.Videos.Reverse() : scan.Videos;
         foreach (var video in ordered)
         {
             token.ThrowIfCancellationRequested();

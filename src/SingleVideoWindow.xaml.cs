@@ -71,7 +71,11 @@ public partial class SingleVideoWindow : Window
         AddChannel.Visibility = !inCatalog && item.Author != null ? Visibility.Visible : Visibility.Collapsed;
         FollowChannel.Visibility = !state.Followed && item.Author != null ? Visibility.Visible : Visibility.Collapsed;
         FollowChannel.IsEnabled = inCatalog;
+        bool shorts = item.Playlist is { IsShorts: true };
+        if (shorts) FollowChannel.Content = "Отслеживать Shorts автора";
         ChannelHint.Text = item.Author == null ? "Канал автора не определён. Доступна разовая загрузка."
+            : shorts && state.Followed ? "Shorts этого канала уже отслеживаются."
+            : shorts ? "Подписка на Shorts действует отдельно. Первая проверка пройдёт без уведомлений и скачивания."
             : state.Followed ? "Канал автора уже отслеживается."
             : inCatalog ? "Канал автора уже есть в каталоге." : "Канал и подписка добавляются только по вашему выбору.";
 
