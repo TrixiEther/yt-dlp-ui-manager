@@ -77,6 +77,7 @@ static partial class Program
         CheckFormats(root);
         CheckAudio(root).GetAwaiter().GetResult();
         CheckShorts(root).GetAwaiter().GetResult();
+        CheckStreams(root).GetAwaiter().GetResult();
         CheckBatchStore(root);
         CheckAppUpdates(root).GetAwaiter().GetResult();
         CheckDirectPlaylists(root);
@@ -120,6 +121,7 @@ static partial class Program
                         await CheckFormatWindows(root);
                         await CheckAudioWindows(root);
                         await CheckShortsWindows(root);
+                        await CheckStreamWindows(root);
                         await CheckPlaylistWindow(root);
                         await CheckBatchWindow(root);
                         await CheckReleaseWindow(root);

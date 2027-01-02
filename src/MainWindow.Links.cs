@@ -140,7 +140,12 @@ public partial class MainWindow
         }
 
         // Drop the alternate destination and tracking parameters before any lookup.
-        ChannelInput.Text = link.Kind == LinkKind.Shorts ? "https://www.youtube.com/shorts/" + link.Id : link.Url;
+        ChannelInput.Text = link.Kind switch
+        {
+            LinkKind.Shorts => "https://www.youtube.com/shorts/" + link.Id,
+            LinkKind.Live => "https://www.youtube.com/live/" + link.Id,
+            _ => link.Url
+        };
         ChannelInput.SelectAll();
         ChannelInput.Focus();
         try
@@ -167,13 +172,13 @@ public partial class MainWindow
                 if (ShowLinkedJob(link.Id)) return;
                 var shortsChannel = store.ShortsChannel(link.Id);
                 bool shorts = link.Kind == LinkKind.Shorts || shortsChannel != null;
-                if (!store.ContainsVideo(link.Id))
+                var clip = store.Search(null, null, link.Id, 1, exactId: true).Rows.FirstOrDefault();
+                if (clip == null || link.Kind == LinkKind.Live || !clip.CanDownload || clip.LiveStatus == "was_live")
                 {
-                    await OpenSingleVideoAsync(link.Id, shorts);
+                    await OpenSingleVideoAsync(link.Id, shorts, link.Kind == LinkKind.Live || clip?.LiveStatus == "was_live");
                     return;
                 }
-                if (shorts && queue != null &&
-                    store.Search(null, null, link.Id, 1, exactId: true).Rows.FirstOrDefault() is { CanDownload: true } clip)
+                if (shorts && queue != null)
                 {
                     ShowLibrary();
                     var owner = shortsChannel ?? clip.AuthorChannel;
@@ -206,7 +211,7 @@ public partial class MainWindow
         return true;
     }
 
-    async Task OpenSingleVideoAsync(string id, bool shorts)
+    async Task OpenSingleVideoAsync(string id, bool shorts, bool expectStream)
     {
         if (engine == null || queue == null)
         {
@@ -221,8 +226,13 @@ public partial class MainWindow
         {
             await RunAsync("Получаем сведения о видео…  Esc — отменить", async token =>
             {
-                var result = await engine.ReadSingleAsync(id, token);
+                var result = await engine.ReadSingleAsync(id, token, includePending: true, expectStream: expectStream);
                 token.ThrowIfCancellationRequested();
+                if (!result.Video.CanDownload || result.Video.LiveStatus == "was_live")
+                {
+                    store.UpdateStreamStatus(result.Video);
+                    RenderCatalog(preserve: true);
+                }
                 item = result;
             });
         }
@@ -236,7 +246,18 @@ public partial class MainWindow
             return;
         }
         if (ShowLinkedJob(id)) return;
-        if (shorts && item.Author is { } author) item = item with { Playlist = Playlist.Shorts(author.Id) };
+        if (item.Video.UnavailableReason is { } reason)
+        {
+            ShowLinkHint($"{item.Video.Detail}  ·  {item.Video.Title}");
+            SetStatus(reason);
+            AddLabel.Text = "Обновить";
+            AddSymbol.Text = "\uE72C";
+            ChannelInput.Focus();
+            return;
+        }
+        if (item.Video.LiveStatus == "was_live" && item.Author is { } owner)
+            item = item with { Playlist = Playlist.Streams(owner.Id) };
+        else if (shorts && item.Author is { } author) item = item with { Playlist = Playlist.Shorts(author.Id) };
         PreviewSingle(item, fromLink: true);
     }
 

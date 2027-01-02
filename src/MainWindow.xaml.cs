@@ -24,6 +24,8 @@ public partial class MainWindow : Window
     readonly System.Windows.Threading.DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
     CatalogIndexer? indexer;
     Playlist? currentPlaylist;
+    bool ShowingChannelTab => currentPlaylist is { IsChannelTab: true };
+    bool ShowingStreams => currentPlaylist is { IsStreams: true };
     bool ShowingShorts => currentPlaylist is { IsShorts: true };
     bool listingPlaylists, rendering, storageReady, closed;
     YtDlp? engine;
@@ -309,13 +311,14 @@ public partial class MainWindow : Window
         LoadProfiles();
         VideosTab.IsChecked = !playlists;
         ShortsTab.IsChecked = ShowingShorts;
-        PlaylistsTab.IsChecked = playlists && !ShowingShorts;
-        PlaylistBack.Visibility = playlist != null && !ShowingShorts ? Visibility.Visible : Visibility.Collapsed;
-        ChannelTitle.Text = showingNews ? "Новые видео" : ShowingShorts ? SelectedChannel!.Name : playlist?.Title ?? SelectedChannel?.Name ??
+        StreamsTab.IsChecked = ShowingStreams;
+        PlaylistsTab.IsChecked = playlists && !ShowingChannelTab;
+        PlaylistBack.Visibility = playlist != null && !ShowingChannelTab ? Visibility.Visible : Visibility.Collapsed;
+        ChannelTitle.Text = showingNews ? "Новые видео" : ShowingChannelTab ? SelectedChannel!.Name : playlist?.Title ?? SelectedChannel?.Name ??
             (listingPlaylists ? "Плейлисты" : "Все видео");
         UpdateDirectDetails();
         SearchBox.Tag = listingPlaylists ? (SelectedChannel == null ? "Поиск по названию или владельцу" : "Поиск плейлистов")
-            : ShowingShorts ? "Поиск по Shorts" : "Поиск по названию или автору";
+            : ShowingStreams ? "Поиск эфиров" : ShowingShorts ? "Поиск по Shorts" : "Поиск по названию или автору";
         SearchBox.Text = videoId ?? "";
         exactVideoSearch = videoId != null;
         searchDelay.Stop();
@@ -339,7 +342,7 @@ public partial class MainWindow : Window
             channels[channels.IndexOf(old)] = channel;
             if (selected == old) Channels.SelectedItem = channel;
             updatingChannels = false;
-            if (selected == old && (currentPlaylist == null || ShowingShorts)) ChannelTitle.Text = channel.Name;
+            if (selected == old && (currentPlaylist == null || ShowingChannelTab)) ChannelTitle.Text = channel.Name;
         }
         if (selected == null || (selected == old && currentPlaylist == null)) RenderCatalog(preserve: true);
     }
@@ -409,14 +412,15 @@ public partial class MainWindow : Window
                 if (SelectedVideo != null && !preserve) Videos.ScrollIntoView(SelectedVideo);
                 MoreButton.Visibility = total > videos.Count ? Visibility.Visible : Visibility.Collapsed;
                 MoreButton.Content = $"Показать ещё {Math.Min(YouTube.PageSize, total - videos.Count)}  ↓";
-                VideoCount.Text = ShowingShorts ? $"{total} Shorts" : $"{total} видео";
+                VideoCount.Text = ShowingStreams ? $"Эфиры · {total}" : ShowingShorts ? $"{total} Shorts" : $"{total} видео";
             }
             EmptyPage.Text = total > 0 ? "" : query.Length > 0 ? "Ничего не найдено. Измените запрос."
                 : showingNews ? FeedHint()
                 : !listingPlaylists && HideSaved.IsChecked == true ? "Нет видео без отметки о скачивании. Снимите фильтр «Не скачано»."
                 : listingPlaylists && channel == null ? "Добавьте плейлист по ссылке."
                 : listingPlaylists ? store.State(channel!.Id).HasPlaylists ? "У канала нет публичных плейлистов." : "Список плейлистов ещё не загружен."
-                : ShowingShorts ? store.ShortsLoaded(channel!.Id) ? "У канала пока нет доступных Shorts." : "Нажмите «Обновить», чтобы загрузить Shorts."
+                : ShowingStreams ? store.TabLoaded(channel!.Id, Playlist.StreamsId) ? "У канала пока нет доступных эфиров." : "Нажмите «Обновить», чтобы загрузить список эфиров."
+                : ShowingShorts ? store.TabLoaded(channel!.Id, Playlist.ShortsId) ? "У канала пока нет доступных Shorts." : "Нажмите «Обновить», чтобы загрузить Shorts."
                 : currentPlaylist != null ? "В плейлисте нет доступных видео." : "В каталоге пока нет видео.";
             UpdateControls();
         }
@@ -552,28 +556,43 @@ public partial class MainWindow : Window
         SetStatus("Выберите ролик для скачивания.");
     }
 
-    async void ShortsTab_Click(object sender, RoutedEventArgs e)
+    async void ChannelTab_Click(object sender, RoutedEventArgs e)
     {
         if (SelectedChannel is not { } channel) return;
-        ShowSection(true, Playlist.Shorts(channel.Id));
-        if (store.ShortsLoaded(channel.Id)) SetStatus("Shorts открыты из локального каталога.");
-        else if (engine == null) SetStatus("Для загрузки Shorts нужен yt-dlp.", true);
+        var tab = sender == StreamsTab ? Playlist.Streams(channel.Id) : Playlist.Shorts(channel.Id);
+        ShowSection(true, tab);
+        if (store.TabLoaded(channel.Id, tab.Id)) SetStatus($"{tab.Title} открыты из локального каталога.");
+        else if (engine == null) SetStatus("Для загрузки списка нужен yt-dlp.", true);
         else if (CurrentWatch is { } watch) CheckNow(watch.Id);
-        else await RefreshShortsAsync(channel);
+        else await RefreshTabAsync(channel, tab);
     }
 
-    Task RefreshShortsAsync(Channel channel) => RunAsync("Получаем Shorts канала…", async token =>
+    Task RefreshTabAsync(Channel channel, Playlist tab) => RunAsync($"Получаем список «{tab.Title}»…", async token =>
     {
-        if (videos.Count == 0) EmptyPage.Text = "Загружаем Shorts…";
+        if (videos.Count == 0) EmptyPage.Text = $"Загружаем список «{tab.Title}»…";
         try
         {
-            var items = await engine!.ReadShortsAsync(channel, token);
-            await Task.Run(() => store.ReplaceVideos(channel, Playlist.Shorts(channel.Id), items, token), token);
+            var items = await StreamRecordings.ReadTabAsync(store, engine!, channel, tab, token);
+            await Task.Run(() => store.ReplaceVideos(channel, tab, items, token), token);
             ScheduleFolderScan(channel.Id);
-            SetStatus(items.Count == 0 ? "У канала пока нет доступных Shorts." : $"Shorts сохранены в каталоге · {items.Count}");
+            SetStatus(items.Count == 0 ? "Список пока пуст." : $"{tab.Title} сохранены в каталоге · {items.Count}");
         }
         finally { RenderCatalog(preserve: true); }
     });
+
+    async void CheckStream_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: Video video } || operation != null) return;
+        if (engine == null) { SetStatus("Для проверки нужен yt-dlp.", true); return; }
+        await RunAsync("Проверяем готовность записи…", async token =>
+        {
+            var result = await engine.ReadSingleAsync(video.Id, token, includePending: true, expectStream: ShowingStreams);
+            token.ThrowIfCancellationRequested();
+            store.UpdateStreamStatus(result.Video);
+            RenderCatalog(preserve: true);
+            SetStatus(result.Video.UnavailableReason ?? "Видео готово. Выберите его для скачивания.");
+        });
+    }
 
     async void PlaylistsTab_Click(object sender, RoutedEventArgs e)
     {
@@ -620,7 +639,7 @@ public partial class MainWindow : Window
             return;
         }
         if (SelectedChannel is not { } channel) return;
-        if (ShowingShorts) await RefreshShortsAsync(channel);
+        if (currentPlaylist is { IsChannelTab: true } tab) await RefreshTabAsync(channel, tab);
         else if (currentPlaylist != null) await RefreshPlaylistAsync(channel, currentPlaylist);
         else if (listingPlaylists) await RefreshPlaylistsAsync(channel);
         else await LoadChannelAsync(channel.Url, false);
@@ -682,8 +701,8 @@ public partial class MainWindow : Window
             ChannelInput.Clear();
             ScanOnAdd.IsChecked = false;
         }
-        SetStatus(page.Videos.Count == 0 ? "Обычных видео пока нет. Откройте Shorts или плейлисты канала."
-            : "Выберите ролик или откройте Shorts и плейлисты канала.");
+        SetStatus(page.Videos.Count == 0 ? "Обычных видео пока нет. Откройте Shorts, эфиры или плейлисты канала."
+            : "Выберите ролик или откройте Shorts, эфиры или плейлисты канала.");
         Save();
         RefreshTotals();
         try { if (bind) BindOnAdd(channel); }
@@ -716,7 +735,7 @@ public partial class MainWindow : Window
         if (rendering || operation != null) return;
         UpdateControls();
         if (SelectedVideo != null) SetStatus(SelectedVideo.CanDownload
-            ? "Чтобы выбрать несколько видео, удерживайте Ctrl или Shift." : "Премьеры и активные трансляции пока недоступны для загрузки.");
+            ? "Чтобы выбрать несколько видео, удерживайте Ctrl или Shift." : SelectedVideo.UnavailableReason + " Нажмите «Обновить».");
     }
 
     void Browse_Click(object sender, RoutedEventArgs e)

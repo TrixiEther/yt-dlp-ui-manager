@@ -312,12 +312,15 @@
                     <Border x:Name="ChannelTabs" DockPanel.Dock="Left" Background="{DynamicResource Soft}" Padding="3" CornerRadius="10"
                             Margin="0,0,12,0">
                         <StackPanel Orientation="Horizontal">
-                            <RadioButton x:Name="VideosTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="80"
+                            <RadioButton x:Name="VideosTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="70"
                                          Click="VideosTab_Click" Content="Видео" FontSize="13" />
-                            <RadioButton x:Name="ShortsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="74"
-                                         Click="ShortsTab_Click" Content="Shorts" FontSize="13"
+                            <RadioButton x:Name="ShortsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="66"
+                                         Click="ChannelTab_Click" Content="Shorts" FontSize="13"
                                          ToolTip="Короткие ролики канала. Отслеживание включается отдельно." />
-                            <RadioButton x:Name="PlaylistsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="110"
+                            <RadioButton x:Name="StreamsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="74"
+                                         Click="ChannelTab_Click" Content="Эфиры" FontSize="13"
+                                         ToolTip="Предстоящие эфиры и записи. Отслеживание готовых записей включается отдельно." />
+                            <RadioButton x:Name="PlaylistsTab" Style="{StaticResource ThemeChoice}" GroupName="ChannelView" Width="98"
                                          Click="PlaylistsTab_Click" Content="Плейлисты" FontSize="13" />
                         </StackPanel>
                     </Border>
@@ -358,7 +361,7 @@
                     <CheckBox DockPanel.Dock="Right" x:Name="HideSaved" Content="Не скачано" Click="Filter_Click"
                               VerticalAlignment="Center" FontSize="13" ToolTip="Показать видео без завершённой загрузки или импорта в истории" />
                     <Grid>
-                        <TextBlock x:Name="ShortsHint" Style="{StaticResource Small}" VerticalAlignment="Center"
+                        <TextBlock x:Name="TabHint" Style="{StaticResource Small}" VerticalAlignment="Center"
                                    Visibility="Collapsed" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                         <TextBlock x:Name="DirectOwner" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,0,12,0" TextTrimming="CharacterEllipsis"
@@ -509,15 +512,30 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis" />
-                                            <Button Grid.Column="2" Content="Новое" FontSize="12" Height="25" Padding="8,0" Margin="5,0,0,0"
+                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Small}" TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding UnavailableReason}" />
+                                            <Button Grid.Column="1" Content="Обновить" Height="25" Padding="8,0" FontSize="12"
+                                                    Click="CheckStream_Click" Tag="check-stream" Margin="6,0,0,0" ToolTip="Проверить готовность записи"
+                                                    AutomationProperties.Name="Проверить готовность записи">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource Quiet}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding CanDownload}" Value="True">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                            <Button Grid.Column="3" Content="Новое" FontSize="12" Height="25" Padding="8,0" Margin="5,0,0,0"
                                                     Style="{StaticResource PrimaryButton}" Click="MarkOne_Click"
                                                     ToolTip="Отметить прочитанным" Visibility="{Binding Unread, Converter={StaticResource ToVisibility}}" />
-                                            <Button Grid.Column="1" Style="{StaticResource Quiet}" Click="Watch_Click" Height="26" Margin="7,0,0,0" Foreground="{DynamicResource Muted}"
+                                            <Button Grid.Column="2" Tag="watch" Style="{StaticResource Quiet}" Click="Watch_Click" Height="26" Margin="7,0,0,0" Foreground="{DynamicResource Muted}"
                                                     ToolTip="Открыть в браузере" AutomationProperties.Name="Открыть на YouTube">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="YouTube" />
+                                                    <TextBlock Text="YouTube" Visibility="{Binding CanDownload, Converter={StaticResource ToVisibility}}" />
                                                     <TextBlock Text="&#xE8A7;" Style="{StaticResource Symbol}" FontSize="11" Margin="5,0,0,0" />
                                                 </StackPanel>
                                             </Button>

@@ -43,7 +43,7 @@ public partial class SingleVideoWindow : Window
         var video = item.Video;
         DataContext = video;
         Author.Text = video.Author ?? "Автор не указан";
-        Info.Text = string.Join("  ·  ", new[] { video.Duration, video.Published?.ToString("dd.MM.yyyy") }
+        Info.Text = string.Join("  ·  ", new[] { video.LiveStatus == "was_live" ? video.Detail : null, video.Duration, video.Published?.ToString("dd.MM.yyyy") }
             .Where(s => !string.IsNullOrEmpty(s)));
         Info.Visibility = Info.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         Loaded += (_, _) =>
@@ -72,8 +72,12 @@ public partial class SingleVideoWindow : Window
         FollowChannel.Visibility = !state.Followed && item.Author != null ? Visibility.Visible : Visibility.Collapsed;
         FollowChannel.IsEnabled = inCatalog;
         bool shorts = item.Playlist is { IsShorts: true };
+        bool broadcasts = item.Playlist is { IsStreams: true };
         if (shorts) FollowChannel.Content = "Отслеживать Shorts автора";
+        if (broadcasts) FollowChannel.Content = "Отслеживать эфиры автора";
         ChannelHint.Text = item.Author == null ? "Канал автора не определён. Доступна разовая загрузка."
+            : broadcasts && state.Followed ? "Эфиры этого канала уже отслеживаются."
+            : broadcasts ? "Подписка на готовые записи действует отдельно. Первая проверка пройдёт без уведомлений и скачивания."
             : shorts && state.Followed ? "Shorts этого канала уже отслеживаются."
             : shorts ? "Подписка на Shorts действует отдельно. Первая проверка пройдёт без уведомлений и скачивания."
             : state.Followed ? "Канал автора уже отслеживается."

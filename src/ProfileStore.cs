@@ -8,7 +8,7 @@ internal readonly record struct ProfileScope(string ChannelId, string PlaylistId
     public static ProfileScope Global => new("", "");
     public bool IsGlobal => ChannelId == "";
     public string Label => IsGlobal ? "Общий профиль" : PlaylistId == "" ? "Профиль канала"
-        : PlaylistId == Playlist.ShortsId ? "Профиль Shorts" : "Профиль плейлиста";
+        : PlaylistId == Playlist.ShortsId ? "Профиль Shorts" : PlaylistId == Playlist.StreamsId ? "Профиль эфиров" : "Профиль плейлиста";
 }
 
 internal sealed record ProfileList(List<DownloadProfile> Items, DownloadProfile? Inherited, DownloadProfile? Selected)

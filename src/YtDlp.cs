@@ -46,12 +46,14 @@ public sealed class YtDlp
     Task<string> MetadataAsync(string[] args, CancellationToken token) =>
         Failures.ReadWithRetry(() => RunAsync(args, null, token), token, Log);
 
-    internal async Task<SingleVideo> ReadSingleAsync(string videoId, CancellationToken token)
+    internal async Task<SingleVideo> ReadSingleAsync(string videoId, CancellationToken token,
+        bool includePending = false, bool expectStream = false)
     {
         string json;
         try
         {
-            json = await MetadataAsync(["--no-playlist", "--simulate", "--no-check-formats", "--dump-single-json", "--",
+            json = await MetadataAsync(["--no-playlist", "--simulate", "--no-check-formats", "--dump-single-json",
+                .. (includePending ? new[] { "--ignore-no-formats-error" } : []), "--",
                 YouTube.WatchUrl(videoId)], token).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex is not EngineException)
@@ -60,7 +62,7 @@ public sealed class YtDlp
             throw new InvalidOperationException("Не удалось получить видео. Проверьте ссылку и доступность ролика.");
         }
         token.ThrowIfCancellationRequested();
-        return YouTube.ParseSingleVideo(json, videoId);
+        return YouTube.ParseSingleVideo(json, videoId, includePending, expectStream);
     }
 
     internal async Task<ScanResult> ReadPlaylistAsync(string id, CancellationToken token)
@@ -92,28 +94,37 @@ public sealed class YtDlp
         try { return await ReadPageAsync(channelUrl, token).ConfigureAwait(false); }
         catch (EngineException ex) when (ex.Problem == Problem.NoVideosTab)
         {
-            // Shorts-only channel. Read just the channel identity, never mix the tabs.
-            var url = YouTube.ChannelUrl(channelUrl);
-            var json = await MetadataAsync(["--flat-playlist", "--simulate", "-J", "--playlist-items", "1", "--",
-                url[..^"videos".Length] + "shorts"], token).ConfigureAwait(false);
-            return new Page(YouTube.ParsePage(json).Channel, [], false);
+            // Read only the identity for channels without a Videos tab.
+            var root = YouTube.ChannelUrl(channelUrl)[..^"videos".Length];
+            async Task<Page> Identity(string tab)
+            {
+                var json = await MetadataAsync(["--flat-playlist", "--simulate", "-J", "--playlist-items", "1", "--",
+                    root + tab], token).ConfigureAwait(false);
+                return new Page(YouTube.ParsePage(json).Channel, [], false);
+            }
+            try { return await Identity("shorts").ConfigureAwait(false); }
+            catch (EngineException missing) when (missing.Problem == Problem.NoShortsTab)
+            {
+                return await Identity("streams").ConfigureAwait(false);
+            }
         }
     }
 
-    internal async Task<List<Video>> ReadShortsAsync(Channel channel, CancellationToken token)
+    internal async Task<List<Video>> ReadChannelTabAsync(Channel channel, Playlist tab, CancellationToken token)
     {
+        if (!tab.IsChannelTab || tab.TabChannelId != channel.Id) throw new InvalidDataException("Проверьте канал.");
         string json;
         try
         {
             json = await MetadataAsync(["--flat-playlist", "--abort-on-error", "--simulate", "-J", "--",
-                YouTube.ShortsUrl(channel.Id)], token).ConfigureAwait(false);
+                tab.Url], token).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex) when (ex is not EngineException)
         {
-            throw new InvalidOperationException("Не удалось получить Shorts. Проверьте доступность канала и версию yt-dlp.");
+            throw new InvalidOperationException($"Не удалось получить список «{tab.Title}». Проверьте доступность канала и версию yt-dlp.");
         }
         token.ThrowIfCancellationRequested();
-        return YouTube.ParseShorts(json, channel.Id);
+        return YouTube.ParseChannelTab(json, channel.Id, tab);
     }
 
     public async Task<List<Playlist>> ReadPlaylistsAsync(Channel channel, CancellationToken token)
@@ -162,7 +173,7 @@ public sealed class YtDlp
     internal static string[] DownloadOptions(DownloadJob job) =>
     [
         "--no-simulate", "--no-playlist", "--no-overwrites", "--windows-filenames",
-        "--match-filters", "!is_live & live_status!=?is_upcoming",
+        "--match-filters", "!is_live & live_status~=^(not_live|was_live)$",
         .. (job.Profile ?? DownloadProfile.Best).Arguments(),
         "-P", job.Folder,
         .. (DownloadPaths.StreamFolder(job) is { } temp ? new[] { "-P", "temp:" + temp } : []),
