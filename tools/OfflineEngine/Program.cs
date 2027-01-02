@@ -103,6 +103,36 @@ if (args.Length > 2 && args[^2] == "--" && args.Contains("--flat-playlist") && a
     return 0;
 }
 
+if (args.Length > 2 && args[^2] == "--" && args.Contains("--flat-playlist") && args.Contains("-J")
+    && args.Contains("--ignore-config") && !args.Contains("--no-simulate"))
+{
+    switch (args[^1])
+    {
+        case "https://www.youtube.com/@onlystreams/videos":
+            Console.Error.WriteLine("ERROR: This channel does not have a videos tab");
+            return 1;
+        case "https://www.youtube.com/@onlystreams/shorts":
+            Console.Error.WriteLine("ERROR: This channel does not have a shorts tab");
+            return 1;
+        case "https://www.youtube.com/@onlystreams/streams" when args.Contains("--playlist-items"):
+            Console.WriteLine("""{"channel_id":"UC0000000000000000000002","channel":"Мир природы","entries":[]}""");
+            return 0;
+        case authorUrl + "/streams" when args.Contains("--simulate") && args.Contains("--abort-on-error"):
+            Console.WriteLine("""
+                {"_type":"playlist","channel_id":"UC0000000000000000000002",
+                 "entries":[{"id":"Stream_0001","title":"Наблюдаем лунное затмение","live_status":"is_upcoming"},
+                            {"id":"Stream_0002","title":"Птицы у лесного озера","live_status":"is_live"},
+                            {"id":"Stream_0003","title":"По следам северного оленя","live_status":"was_live","duration":3800},
+                            {"id":"Stream_0004","title":"Путешествие в Арктику","live_status":"was_live","duration":4920},
+                            {"id":"Stream_0004","title":"Повтор","live_status":"was_live"}]}
+                """);
+            return 0;
+        case "https://www.youtube.com/channel/UC0000000000000000000003/streams":
+            Console.Error.WriteLine("ERROR: This channel does not have a streams tab " + args[^1]);
+            return 1;
+    }
+}
+
 const string watch = "https://www.youtube.com/watch?v=";
 if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComparison.Ordinal)
     && args.Count(a => a.StartsWith("https://", StringComparison.Ordinal)) == 1
@@ -113,6 +143,15 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
     {
         switch (id)
         {
+            case "Stream_0001" or "Stream_0002" or "Stream_0003" or "Stream_0004"
+                when args.Contains("--ignore-no-formats-error") && !args.Contains("--no-simulate"):
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    id, title = "Природа Арктики", channel = "Мир природы", channel_id = "UC0000000000000000000002",
+                    live_status = id[^1] switch { '1' => "is_upcoming", '2' => "is_live", '3' => "post_live", _ => "was_live" },
+                    formats = id[^1] == '4' ? new[] { new { format_id = "18", ext = "mp4", vcodec = "avc1", acodec = "aac" } } : []
+                }));
+                return 0;
             case "FmtTest_001" when args.Contains("--no-check-formats") && !args.Contains("--no-simulate") && !args.Contains("-o"):
                 Console.WriteLine("""
                     {"id":"FmtTest_001","title":"Тест форматов","channel":"Тест","formats":[
@@ -148,6 +187,21 @@ if (args.Length > 2 && args[^2] == "--" && args[^1].StartsWith(watch, StringComp
                 Console.Error.WriteLine("ERROR: Unexpected details " + args[^1]);
                 return 1;
         }
+    }
+
+    if (id == "Stream_0004" && args.Contains("--no-simulate") && args.Contains("--no-overwrites") &&
+        args.Contains("--match-filters") && args[Array.IndexOf(args, "--match-filters") + 1] == "!is_live & live_status~=^(not_live|was_live)$")
+    {
+        var target = Path.GetFullPath(args[Array.IndexOf(args, "-P") + 1]);
+        var checks = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "checks"));
+        var relative = Path.GetRelativePath(checks, target).Split(Path.DirectorySeparatorChar);
+        if (relative is not [var run, "streams-ui", "output", "Мир природы", "Эфиры"] ||
+            !Guid.TryParseExact(run, "N", out _)) return 1;
+        var file = Path.Combine(target, $"Тест [{id}].mp4");
+        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+            stream.Write("test data"u8);
+        Console.WriteLine("DL_FILE:" + JsonSerializer.Serialize(file));
+        return 0;
     }
 
     if (id.StartsWith("Audio_") && args.Contains("--no-simulate") && args.Contains("--no-overwrites")

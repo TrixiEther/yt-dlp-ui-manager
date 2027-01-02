@@ -15,14 +15,14 @@ static partial class Program
         var shorts = Playlist.Shorts(channel.Id);
         Check(shorts.Url.EndsWith("/" + channel.Id + "/shorts") && !channel.Url.Contains("shorts") &&
             YouTube.ParseLink("youtube.com/playlist?list=%3Ashorts") == null, "Shorts tab cannot collide with a public playlist ID");
-        Reject<ArgumentException>(() => YouTube.ShortsUrl("wrong"), "Shorts validates channel IDs");
-        Reject<InvalidDataException>(() => YouTube.ParseShorts("""{"channel_id":"other","entries":[]}""", channel.Id),
+        Reject<ArgumentException>(() => YouTube.TabUrl("wrong", false), "Shorts validates channel IDs");
+        Reject<InvalidDataException>(() => YouTube.ParseChannelTab("""{"channel_id":"other","entries":[]}""", channel.Id, shorts),
             "Shorts rejects another channel");
-        Reject<InvalidDataException>(() => YouTube.ParseShorts(
-            """{"channel_id":"UC0000000000000000000002","webpage_url":"https://www.youtube.com/@example/videos","entries":[]}""", channel.Id),
+        Reject<InvalidDataException>(() => YouTube.ParseChannelTab(
+            """{"channel_id":"UC0000000000000000000002","webpage_url":"https://www.youtube.com/@example/videos","entries":[]}""", channel.Id, shorts),
             "Shorts rejects a fallback to regular videos");
-        Reject<InvalidDataException>(() => YouTube.ParseShorts(
-            """{"channel_id":"UC0000000000000000000002","entries":[{"id":"Short_00001"},{"id":"bad"}]}""", channel.Id),
+        Reject<InvalidDataException>(() => YouTube.ParseChannelTab(
+            """{"channel_id":"UC0000000000000000000002","entries":[{"id":"Short_00001"},{"id":"bad"}]}""", channel.Id, shorts),
             "Shorts rejects malformed partial lists");
         Check(Failures.Classify("Channel does not have a shorts tab", true) == Problem.NoShortsTab,
             "Shorts missing tab through a proxy uses a fixed diagnostic");
@@ -41,9 +41,9 @@ static partial class Program
         db.ApplyCheck(WatchFor(main), new([Clip(1), Clip(2)], true, channel), now, default);
         var original = WatchFor(main);
         var state = db.State(channel.Id);
-        Check(!db.ShortsLoaded(channel.Id) && db.Watches().Count == 1, "Shorts are opt-in for existing installations");
+        Check(!db.TabLoaded(channel.Id, Playlist.ShortsId) && db.Watches().Count == 1, "Shorts are opt-in for existing installations");
         db.ReplaceVideos(channel, shorts, [], default);
-        Check(db.ShortsLoaded(channel.Id) && db.Search(channel.Id, shorts.Id, "", 10).Total == 0,
+        Check(db.TabLoaded(channel.Id, Playlist.ShortsId) && db.Search(channel.Id, shorts.Id, "", 10).Total == 0,
             "Shorts empty initial directory can be cached");
         db.ReplaceVideos(channel, shorts, [Clip(2), Clip(3), Clip(3)], default);
         Check(db.State(channel.Id) == state && db.Watches().Single() == original &&
@@ -56,7 +56,7 @@ static partial class Program
         db = new CatalogStore(path);
         db.Initialize([]);
         Check(db.Playlists(channel.Id).Single().Id == userList.Id && db.FindPlaylist(shorts.Id) == null &&
-            db.ShortsLoaded(channel.Id) && db.ShortsChannel(Clip(3).Id) == channel &&
+            db.TabLoaded(channel.Id, Playlist.ShortsId) && db.ShortsChannel(Clip(3).Id) == channel &&
             db.Search(channel.Id, shorts.Id, "", 10).Rows.Select(v => v.Id).SequenceEqual([Clip(2).Id, Clip(3).Id]),
             "Shorts survives directory refresh and restart without appearing among playlists");
         Reject<InvalidDataException>(() => db.ReplaceVideos(channel, shorts, [], default),
@@ -114,7 +114,7 @@ static partial class Program
         Check(db.Watches().Single().Id == main && db.Search(channel.Id, shorts.Id, "", 10).Total == 4,
             "Shorts unfollow retains cached list and ordinary subscription");
         db.Remove(channel.Id);
-        Check(db.ShortsChannel(Clip(3).Id) == null && !db.ShortsLoaded(channel.Id) && db.Jobs().Count == 3,
+        Check(db.ShortsChannel(Clip(3).Id) == null && !db.TabLoaded(channel.Id, Playlist.ShortsId) && db.Jobs().Count == 3,
             "Shorts channel removal keeps history and deletes the tab");
     }
 
@@ -139,7 +139,8 @@ static partial class Program
         {
             try
             {
-                await engine.ReadShortsAsync(new Channel(channel.Id[..^1] + suffix, "Тест"), default);
+                var missing = new Channel(channel.Id[..^1] + suffix, "Тест");
+                await engine.ReadChannelTabAsync(missing, Playlist.Shorts(missing.Id), default);
                 throw new Exception("Unavailable Shorts tab accepted");
             }
             catch (EngineException ex)
@@ -147,7 +148,8 @@ static partial class Program
                 Check(ex.Problem == problem && !ex.Message.Contains("https"), "Shorts safe response " + problem);
             }
         }
-        Check((await engine.ReadShortsAsync(new Channel(channel.Id[..^1] + "4", "Тест"), default)).Count == 0,
+        var empty = new Channel(channel.Id[..^1] + "4", "Тест");
+        Check((await engine.ReadChannelTabAsync(empty, Playlist.Shorts(empty.Id), default)).Count == 0,
             "Shorts valid empty list distinguished from a missing tab");
         MainWindow Open() => new(prefs) { ShowActivated = false, Opacity = 0, ShowInTaskbar = false };
         var ui = Open();
@@ -155,7 +157,7 @@ static partial class Program
         {
             ui.Show();
             await WaitForIdle(ui);
-            Check(!db.ShortsLoaded(channel.Id) && ui.Videos.Items.Count == 1 && ui.VideosTab.IsChecked == true,
+            Check(!db.TabLoaded(channel.Id, Playlist.ShortsId) && ui.Videos.Items.Count == 1 && ui.VideosTab.IsChecked == true,
                 "Shorts not fetched on normal startup");
             ui.ChannelInput.Text = "https://m.youtube.com/shorts/Single_0005?feature=share";
             Click(ui.AddButton);

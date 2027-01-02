@@ -22,10 +22,20 @@ public sealed record Playlist(string Id, string Title, string? Thumbnail, int? C
     internal PlaylistSource? Source { get; init; }
     // A channel tab uses the same ordered links as a playlist. ':' cannot occur in a YouTube playlist ID.
     internal const string ShortsId = ":shorts";
+    internal const string StreamsId = ":streams";
     internal bool IsShorts => Id == ShortsId;
-    internal string? ShortsChannelId { get; private init; }
-    internal static Playlist Shorts(string channelId) => new(ShortsId, "Shorts", null) { ShortsChannelId = channelId };
-    public string Url => ShortsChannelId is { } channel ? YouTube.ShortsUrl(channel) : YouTube.PlaylistUrl(Id);
+    internal bool IsStreams => Id == StreamsId;
+    internal bool IsChannelTab => IsShorts || IsStreams;
+    internal string? TabChannelId { get; private init; }
+    internal static Playlist Shorts(string channelId) => new(ShortsId, "Shorts", null) { TabChannelId = channelId };
+    internal static Playlist Streams(string channelId) => new(StreamsId, "Эфиры", null) { TabChannelId = channelId };
+    internal static Playlist? ChannelTab(string channelId, string? id) => id switch
+    {
+        ShortsId => Shorts(channelId),
+        StreamsId => Streams(channelId),
+        _ => null
+    };
+    public string Url => TabChannelId is { } channel ? YouTube.TabUrl(channel, IsStreams) : YouTube.PlaylistUrl(Id);
     public string Summary => Count is null ? "Открыть плейлист" :
         Source?.Owner is { } owner ? $"{Count} видео  ·  {owner}" : $"{Count} видео";
 }
@@ -43,12 +53,24 @@ public sealed record Video(string Id, string Title, long? Seconds, string? Thumb
     public string Duration => Seconds is not long t || t <= 0 ? "" : t >= 3600
         ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
     public string Url => $"https://www.youtube.com/watch?v={Id}";
-    public bool CanDownload => LiveStatus is not ("is_live" or "is_upcoming" or "post_live");
-    public string Detail => Discovered is { } date ? $"Найдено {date.ToLocalTime():dd.MM · HH:mm}" : LiveStatus switch
+    internal const string UnknownStream = "stream_unknown";
+    internal static bool Available(string? status) => status is null or "not_live" or "was_live";
+    public bool CanDownload => Available(LiveStatus);
+    public string? UnavailableReason => LiveStatus switch
+    {
+        "is_upcoming" => "Эфир ещё не начался. Запись появится после завершения и обработки.",
+        "is_live" => "Эфир идёт. Дождитесь готовой записи.",
+        "post_live" => "YouTube обрабатывает запись. Попробуйте позже.",
+        _ => CanDownload ? null : "Готовность записи пока не подтверждена."
+    };
+    public string Detail => LiveStatus switch
     {
         "is_live" => "Сейчас в эфире",
         "is_upcoming" => "Запланировано",
-        "post_live" => "Идёт обработка",
+        "post_live" => "Идёт обработка записи",
+        "was_live" => "Запись готова",
+        _ when !CanDownload => "Нужно проверить запись",
+        _ when Discovered is { } date => $"Найдено {date.ToLocalTime():dd.MM · HH:mm}",
         _ => Views is long count ? $"Просмотров — {count.ToString("N0", CultureInfo.GetCultureInfo("ru-RU"))}" : "Видео"
     };
 }
@@ -72,8 +94,8 @@ public static partial class YouTube
 
     public static bool IsChannelId(string id) => ChannelId.IsMatch(id);
 
-    internal static string ShortsUrl(string channelId) => IsChannelId(channelId)
-        ? $"{Site}channel/{channelId}/shorts"
+    internal static string TabUrl(string channelId, bool streams) => IsChannelId(channelId)
+        ? $"{Site}channel/{channelId}/{(streams ? "streams" : "shorts")}"
         : throw new ArgumentException("Некорректный ID канала.");
 
     internal static string WatchUrl(string id) => VideoId.IsMatch(id)
@@ -136,15 +158,19 @@ public static partial class YouTube
         string? author = Text(item, "channel")?.Trim();
         if (string.IsNullOrEmpty(author)) author = Text(item, "uploader")?.Trim();
         var authorId = Text(item, "channel_id") ?? Text(item, "uploader_id");
+        var status = Text(item, "live_status");
+        if (item.TryGetProperty("is_live", out var live) && live.ValueKind == JsonValueKind.True) status = "is_live";
+        else if (status == null && item.TryGetProperty("was_live", out var past) && past.ValueKind == JsonValueKind.True)
+            status = Video.UnknownStream;
         return new Video(id, string.IsNullOrEmpty(title) ? id : title, Number(item, "duration"), Thumbnail(item),
-            Number(item, "view_count"), Text(item, "live_status"), string.IsNullOrEmpty(author) ? null : author)
+            Number(item, "view_count"), status, string.IsNullOrEmpty(author) ? null : author)
         {
             Published = PublicationDate(item),
             AuthorId = authorId != null && IsChannelId(authorId) ? authorId : null
         };
     }
 
-    internal static SingleVideo ParseSingleVideo(string json, string expectedId)
+    internal static SingleVideo ParseSingleVideo(string json, string expectedId, bool includePending = false, bool expectStream = false)
     {
         try
         {
@@ -156,8 +182,19 @@ public static partial class YouTube
 
             if (Text(item, "availability") is "needs_auth" or "subscriber_only" || ParseVideo(item) is not { } video)
                 throw new EngineException(Problem.Access);
-            if (!video.CanDownload || item.TryGetProperty("is_live", out var live) && live.ValueKind == JsonValueKind.True)
-                throw new InvalidOperationException("Видео пока недоступно для скачивания. Дождитесь окончания эфира или обработки записи.");
+            if (expectStream && video.LiveStatus is null or "not_live")
+                video = video with { LiveStatus = Video.UnknownStream };
+            // --ignore-no-formats-error also returns metadata for scheduled and processing streams.
+            bool listed = item.TryGetProperty("formats", out var formats);
+            if (includePending && video.CanDownload && (video.LiveStatus == "was_live" || listed) &&
+                (formats.ValueKind != JsonValueKind.Array || !formats.EnumerateArray().Any(f => f.ValueKind == JsonValueKind.Object &&
+                    (!f.TryGetProperty("has_drm", out var drm) || drm.ValueKind is JsonValueKind.False or JsonValueKind.Null) &&
+                    (Text(f, "vcodec") is not (null or "none" or "images") || Text(f, "acodec") is not (null or "none")))))
+            {
+                if (video.LiveStatus != "was_live") throw new EngineException(Problem.Format);
+                video = video with { LiveStatus = Video.UnknownStream };
+            }
+            if (!includePending && !video.CanDownload) throw new InvalidOperationException(video.UnavailableReason);
 
             return new(video, video.AuthorChannel) { Formats = ParseFormats(item) };
         }
@@ -201,8 +238,9 @@ public static partial class YouTube
         }
     }
 
-    internal static List<Video> ParseShorts(string json, string channelId)
+    internal static List<Video> ParseChannelTab(string json, string channelId, Playlist tab)
     {
+        if (!tab.IsChannelTab || tab.TabChannelId != channelId) throw new InvalidDataException("Проверьте канал.");
         try
         {
             using var document = JsonDocument.Parse(json);
@@ -210,8 +248,8 @@ public static partial class YouTube
             if (root.ValueKind != JsonValueKind.Object || (Text(root, "channel_id") ?? Text(root, "id")) != channelId ||
                 Text(root, "_type") is not (null or "playlist") ||
                 (Text(root, "webpage_url") is { } url && (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
-                    || !uri.AbsolutePath.TrimEnd('/').EndsWith("/shorts", StringComparison.OrdinalIgnoreCase))))
-                throw new InvalidDataException("yt-dlp не подтвердил вкладку Shorts выбранного канала.");
+                    || !uri.AbsolutePath.TrimEnd('/').EndsWith(tab.IsStreams ? "/streams" : "/shorts", StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidDataException($"yt-dlp не подтвердил вкладку «{tab.Title}» выбранного канала.");
 
             var entries = Entries(root);
             var videos = new List<Video>();
@@ -219,19 +257,21 @@ public static partial class YouTube
             {
                 if (item.ValueKind == JsonValueKind.Null) continue;
                 if (item.ValueKind != JsonValueKind.Object || Text(item, "id") is not { } id || !VideoId.IsMatch(id))
-                    throw new InvalidDataException("Не удалось распознать список Shorts. Предыдущий список сохранён.");
+                    throw new InvalidDataException($"Не удалось распознать список «{tab.Title}». Предыдущий список сохранён.");
                 if (Text(item, "availability") is "needs_auth" or "subscriber_only" || ParseVideo(item) is not { } video) continue;
                 if (video.AuthorId != null && video.AuthorId != channelId)
-                    throw new InvalidDataException("В списке Shorts найден ролик другого канала.");
+                    throw new InvalidDataException($"В списке «{tab.Title}» найден ролик другого канала.");
+                if (tab.IsStreams && video.LiveStatus is null or "not_live")
+                    video = video with { LiveStatus = Video.UnknownStream };
                 videos.Add(video with { AuthorId = channelId });
             }
             if (entries.GetArrayLength() > 0 && videos.Count == 0)
-                throw new InvalidDataException("Нет доступных роликов Shorts. Предыдущий список сохранён.");
+                throw new InvalidDataException($"Во вкладке «{tab.Title}» нет доступных видео. Предыдущий список сохранён.");
             return videos.DistinctBy(v => v.Id).ToList();
         }
         catch (JsonException)
         {
-            throw new InvalidDataException("Не удалось прочитать список Shorts. Предыдущий список сохранён.");
+            throw new InvalidDataException($"Не удалось прочитать список «{tab.Title}». Предыдущий список сохранён.");
         }
     }
 

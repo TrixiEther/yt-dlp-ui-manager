@@ -46,6 +46,7 @@ internal static class Failures
         if (Has("HTTP Error 401", "HTTP Error 403", "Sign in", "Private video", "members-only")) return Problem.Access;
         if (Has("certificate verify failed", "CERTIFICATE_VERIFY_FAILED", "certificate has expired")) return Problem.Certificate;
         if (Has("Requested format is not available")) return Problem.Format;
+        if (Has("does not have a streams tab", "does not have a live tab")) return Problem.NoStreamsTab;
         if (Has("does not have a shorts tab")) return Problem.NoShortsTab;
         if (Has("does not have a videos tab")) return Problem.NoVideosTab;
         if (Has("Failed to resolve", "getaddrinfo", "NameResolutionError", "name resolution", "no such host")) return Problem.Dns;
@@ -75,6 +76,7 @@ internal static class Failures
         Problem.Format => "Формат недоступен или изменился. В истории нажмите «Выбрать формат».",
         Problem.AudioMissing => "Нет подходящей звуковой дорожки. Если нет исходной M4A, нажмите «Выбрать формат» и попробуйте MP3 или Opus.",
         Problem.AudioProcessing => "Не удалось обработать аудио. Проверьте FFmpeg, FFprobe и свободное место на диске.",
+        Problem.NoStreamsTab => "У канала нет вкладки «Эфиры». Локальные данные сохранены.",
         Problem.NoShortsTab => "У канала нет вкладки Shorts. Локальные данные сохранены.",
         Problem.NoVideosTab => "На канале нет вкладки «Видео».",
         Problem.Incomplete => "Получен неполный ответ. Предыдущий каталог сохранён.",

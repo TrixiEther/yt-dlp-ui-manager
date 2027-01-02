@@ -33,7 +33,7 @@ internal sealed partial class CatalogStore
         SELECT $v,$w,$p WHERE NOT EXISTS (SELECT 1 FROM Downloads WHERE VideoId=$v)
         ON CONFLICT(VideoId) DO UPDATE SET WatchId=$w,IsPlaylist=$p
         WHERE $p>IsPlaylist OR ($p=IsPlaylist AND $w<WatchId)
-        """, ("$v", videoId), ("$w", watch.Id), ("$p", watch.Playlist != null && !watch.Shorts));
+        """, ("$v", videoId), ("$w", watch.Id), ("$p", watch.Playlist != null && !watch.ChannelTab));
 
     public void SaveRule(long watchId, DownloadRule rule)
     {

@@ -92,7 +92,7 @@ internal static class BatchLinks
                 : page.Videos;
             return new(page.Channel.Name, videos.Select(v => new SingleVideo(v, page.Channel)).ToList());
         }
-        var item = await engine.ReadSingleAsync(link.Id, token);
+        var item = await engine.ReadSingleAsync(link.Id, token, includePending: true, expectStream: link.Kind == LinkKind.Live);
         return new(item.Video.Title, [item]);
     }
 
@@ -146,6 +146,9 @@ internal static class BatchLinks
         }
 
         known = store.BatchHistory();
+        var pending = store.PendingStreams();
+        foreach (var item in results.Values.SelectMany(source => source.Items))
+            if (!item.Video.CanDownload) pending[item.Video.Id] = item.Video.LiveStatus!;
         var rows = new List<BatchRow>();
         foreach (var line in lines)
         {
@@ -164,8 +167,11 @@ internal static class BatchLinks
             foreach (var item in source.Items)
             {
                 var video = item.Video;
-                if (!video.CanDownload)
-                    rows.Add(new(n, kind, video.Title, $"{video.Id}  ·  {video.Detail}"));
+                if (pending.TryGetValue(video.Id, out var state))
+                {
+                    var blocked = video with { LiveStatus = state };
+                    rows.Add(new(n, kind, video.Title, $"{video.Id}  ·  {blocked.Detail}"));
+                }
                 else if (known.TryGetValue(video.Id, out var status))
                     rows.Add(new(n, kind, video.Title, $"{video.Id}  ·  {status}", BatchStatus.Duplicate));
                 else if (group && !first.TryAdd(video.Id, n))

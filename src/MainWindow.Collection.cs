@@ -60,8 +60,8 @@ public partial class MainWindow
         CollectionBar.Visibility = listingPlaylists ? Visibility.Collapsed : Visibility.Visible;
         var id = SelectedChannel?.Id;
         CollectionButton.Visibility = id == null ? Visibility.Collapsed : Visibility.Visible;
-        ChannelProgress.Visibility = id == null || ShowingShorts ? Visibility.Collapsed : Visibility.Visible;
-        ShortsHint.Visibility = ShowingShorts ? Visibility.Visible : Visibility.Collapsed;
+        ChannelProgress.Visibility = id == null || ShowingChannelTab ? Visibility.Collapsed : Visibility.Visible;
+        TabHint.Visibility = ShowingChannelTab ? Visibility.Visible : Visibility.Collapsed;
         if (id == null) return;
         var value = totals.GetValueOrDefault(id);
         CollectionSummary.Text = value?.Summary ?? "Считаем видео…";

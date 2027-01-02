@@ -113,6 +113,14 @@ internal sealed partial class CatalogStore
         return ("author:" + author, author);
     }
 
+    // A flat playlist or a previously opened dialog may have older information than the catalog.
+    static bool ReadyForQueue(SqliteTransaction tx, Video video, Playlist? playlist)
+    {
+        if (!video.CanDownload || playlist is { IsStreams: true } && video.LiveStatus != "was_live") return false;
+        using var cmd = Command(tx, "SELECT LiveStatus FROM Videos WHERE Id=$v", ("$v", video.Id));
+        return Video.Available(cmd.ExecuteScalar() as string);
+    }
+
     static DownloadJob? Protected(SqliteTransaction tx, string id) => One(tx, """
         VideoId=$id AND State IN ('Queued','Running','Completed')
         ORDER BY State='Completed', Id DESC
@@ -156,7 +164,7 @@ internal sealed partial class CatalogStore
         int added = 0, skipped = 0;
         foreach (var video in videos)
         {
-            if (!video.CanDownload || Protected(tx, video.Id) != null) { skipped++; continue; }
+            if (!ReadyForQueue(tx, video, playlist) || Protected(tx, video.Id) != null) { skipped++; continue; }
             InsertJob(tx, video, root, channel, playlist, snapshot);
             added++;
         }
@@ -194,7 +202,7 @@ internal sealed partial class CatalogStore
         int added = 0;
         foreach (var item in selected)
         {
-            if (!item.Video.CanDownload) continue;
+            if (!ReadyForQueue(tx, item.Video, item.Playlist)) continue;
             exists.Parameters["$v"].Value = item.Video.Id;
             if (exists.ExecuteScalar() != null) continue;
             InsertJob(tx, item.Video, root, item.Source, item.Playlist, snapshot);

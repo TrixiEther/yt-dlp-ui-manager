@@ -205,7 +205,7 @@ internal sealed partial class CatalogStore
 
     public (string ChannelId, Playlist Playlist)? FindPlaylist(string id)
     {
-        if (id == Playlist.ShortsId) return null;
+        if (id is Playlist.ShortsId or Playlist.StreamsId) return null;
         using var db = Open();
         using var command = Command(db, PlaylistQuery +
             " WHERE p.Id=$id ORDER BY s.DirectId IS NULL, p.Updated DESC, p.ChannelId LIMIT 1", ("$id", id));
@@ -218,8 +218,8 @@ internal sealed partial class CatalogStore
         using var db = Open();
         using var command = channelId == null
             ? Command(db, PlaylistQuery + " WHERE s.DirectId=p.Id ORDER BY s.rowid DESC")
-            : Command(db, PlaylistQuery + " WHERE p.ChannelId=$id AND p.Id<>$shorts ORDER BY p.Position",
-                ("$id", channelId), ("$shorts", Playlist.ShortsId));
+            : Command(db, PlaylistQuery + " WHERE p.ChannelId=$id AND p.Id NOT IN ($shorts,$streams) ORDER BY p.Position",
+                ("$id", channelId), ("$shorts", Playlist.ShortsId), ("$streams", Playlist.StreamsId));
         using var r = command.ExecuteReader();
         var result = new List<Playlist>();
         while (r.Read()) result.Add(ReadPlaylist(r));
@@ -255,13 +255,13 @@ internal sealed partial class CatalogStore
     {
         using var db = Open();
         using var tx = db.BeginTransaction();
-        Execute(tx, "UPDATE Playlists SET Position=-1 WHERE ChannelId=$id AND Id<>$shorts",
-            ("$id", channelId), ("$shorts", Playlist.ShortsId));
+        Execute(tx, "UPDATE Playlists SET Position=-1 WHERE ChannelId=$id AND Id NOT IN ($shorts,$streams)",
+            ("$id", channelId), ("$shorts", Playlist.ShortsId), ("$streams", Playlist.StreamsId));
         for (int i = 0; i < playlists.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             var p = playlists[i];
-            if (p.IsShorts) throw new InvalidDataException("Список Shorts обновляется отдельно.");
+            if (p.IsChannelTab) throw new InvalidDataException("Вкладки канала обновляются отдельно.");
             Execute(tx, """
                 INSERT INTO Playlists(ChannelId,Id,Title,Thumbnail,Position) VALUES($channel,$id,$title,$image,$position)
                 ON CONFLICT(ChannelId,Id) DO UPDATE SET Title=excluded.Title, Position=excluded.Position,
@@ -279,11 +279,11 @@ internal sealed partial class CatalogStore
         tx.Commit();
     }
 
-    public bool ShortsLoaded(string channelId)
+    public bool TabLoaded(string channelId, string tabId)
     {
         using var db = Open();
         using var cmd = Command(db, "SELECT 1 FROM Playlists WHERE ChannelId=$c AND Id=$s AND Updated IS NOT NULL",
-            ("$c", channelId), ("$s", Playlist.ShortsId));
+            ("$c", channelId), ("$s", tabId));
         return cmd.ExecuteScalar() != null;
     }
 
@@ -299,11 +299,11 @@ internal sealed partial class CatalogStore
     }
 
     // Keep an independent list, profile and watch under the channel's existing foreign keys.
-    static void EnsureShorts(SqliteTransaction tx, string channelId) =>
+    static void EnsureTab(SqliteTransaction tx, string channelId, Playlist tab) =>
         Execute(tx, """
             INSERT OR IGNORE INTO Playlists(ChannelId,Id,Title,Position)
-            SELECT Id,$shorts,'Shorts',0 FROM Channels WHERE Id=$channel
-            """, ("$channel", channelId), ("$shorts", Playlist.ShortsId));
+            SELECT Id,$id,$title,0 FROM Channels WHERE Id=$channel
+            """, ("$channel", channelId), ("$id", tab.Id), ("$title", tab.Title));
 
     public void SavePage(Page page, CancellationToken token)
     {
@@ -326,11 +326,11 @@ internal sealed partial class CatalogStore
         IReadOnlyList<Video> videos, bool complete, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (playlist is { IsShorts: true })
+        if (playlist is { IsChannelTab: true })
         {
-            if (!complete || channel is not Channel || playlist.ShortsChannelId != channel.Id)
-                throw new InvalidDataException("Вкладка Shorts не соответствует каналу.");
-            EnsureShorts(db, channel.Id);
+            if (!complete || channel is not Channel || playlist.TabChannelId != channel.Id)
+                throw new InvalidDataException("Вкладка не соответствует каналу.");
+            EnsureTab(db, channel.Id, playlist);
         }
         if (videos.Count == 0 && complete)
         {
@@ -361,11 +361,20 @@ internal sealed partial class CatalogStore
             VALUES($id,$title,$seconds,$image,$views,$live,$author,$search,$published,$authorId)
             ON CONFLICT(Id) DO UPDATE SET Title=excluded.Title, Seconds=COALESCE(excluded.Seconds,Videos.Seconds),
                 Thumbnail=COALESCE(excluded.Thumbnail,Videos.Thumbnail), Views=COALESCE(excluded.Views,Videos.Views),
-                LiveStatus=excluded.LiveStatus, Author=COALESCE(excluded.Author,Videos.Author),
+                LiveStatus=CASE
+                    WHEN Videos.LiveStatus='was_live' AND excluded.LiveStatus IS NULL THEN Videos.LiveStatus
+                    WHEN NOT $streamTab AND Videos.LiveStatus IS NOT NULL AND
+                        (excluded.LiveStatus IS NULL OR excluded.LiveStatus IN ('not_live','was_live')) AND
+                        EXISTS(SELECT 1 FROM VideoLinks WHERE VideoId=Videos.Id AND PlaylistId=$streams)
+                        THEN Videos.LiveStatus
+                    ELSE excluded.LiveStatus END,
+                Author=COALESCE(excluded.Author,Videos.Author),
                 Published=COALESCE(excluded.Published,Videos.Published), AuthorId=COALESCE(excluded.AuthorId,Videos.AuthorId),
                 SearchText=CASE WHEN excluded.Author IS NULL AND Videos.Author IS NOT NULL
                     THEN excluded.SearchText || ' ' || normalize_author(Videos.Author) ELSE excluded.SearchText END
             """);
+        upsert.Parameters.AddWithValue("$streams", Playlist.StreamsId);
+        upsert.Parameters.AddWithValue("$streamTab", playlist is { IsStreams: true });
         db.Connection!.CreateFunction<string, string>("normalize_author", Normalize);
         foreach (var name in new[] { "$id", "$title", "$seconds", "$image", "$views", "$live", "$author", "$search", "$published", "$authorId" })
             upsert.Parameters.AddWithValue(name, DBNull.Value);
@@ -375,13 +384,15 @@ internal sealed partial class CatalogStore
         foreach (var v in videos.DistinctBy(v => v.Id))
         {
             token.ThrowIfCancellationRequested();
-            var author = v.Author ?? (playlist is null or { IsShorts: true } ? channel.Name : null);
+            var author = v.Author ?? (playlist is null or { IsChannelTab: true } ? channel.Name : null);
             upsert.Parameters["$id"].Value = v.Id;
             upsert.Parameters["$title"].Value = v.Title;
             upsert.Parameters["$seconds"].Value = (object?)v.Seconds ?? DBNull.Value;
             upsert.Parameters["$image"].Value = (object?)v.Thumbnail ?? DBNull.Value;
             upsert.Parameters["$views"].Value = (object?)v.Views ?? DBNull.Value;
-            upsert.Parameters["$live"].Value = (object?)v.LiveStatus ?? DBNull.Value;
+            var status = playlist is { IsStreams: true } && v.LiveStatus is null or "not_live"
+                ? Video.UnknownStream : v.LiveStatus;
+            upsert.Parameters["$live"].Value = (object?)status ?? DBNull.Value;
             upsert.Parameters["$author"].Value = (object?)author ?? DBNull.Value;
             upsert.Parameters["$published"].Value = (object?)v.Published?.DayNumber ?? DBNull.Value;
             upsert.Parameters["$authorId"].Value = (object?)v.AuthorId ?? DBNull.Value;

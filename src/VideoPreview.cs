@@ -17,7 +17,7 @@ internal sealed partial class CatalogStore
         using var cmd = Command(tx, """
             SELECT EXISTS(SELECT 1 FROM Watches WHERE ChannelId=$id AND PlaylistId=$tab)
             FROM Channels WHERE Id=$id
-            """, ("$id", item.Author.Id), ("$tab", item.Playlist is { IsShorts: true } ? Playlist.ShortsId : ""));
+            """, ("$id", item.Author.Id), ("$tab", item.Playlist is { IsChannelTab: true } tab ? tab.Id : ""));
         var follows = cmd.ExecuteScalar();
         return new(job, follows != null, follows is 1L);
     }
@@ -33,12 +33,13 @@ internal sealed partial class CatalogStore
     public PreviewResult ConfirmVideo(SingleVideo item, string root, DownloadProfile profile,
         bool addChannel = false, bool follow = false)
     {
-        if (!item.Video.CanDownload) throw new InvalidOperationException("Видео пока недоступно для скачивания.");
         root = DownloadPaths.Root(root);
         profile.Arguments();
         using var db = Open();
         using var tx = db.BeginTransaction();
         if (Protected(tx, item.Video.Id) != null) return new(false);
+        if (!ReadyForQueue(tx, item.Video, item.Playlist))
+            throw new InvalidOperationException(item.Video.UnavailableReason ?? "Проверьте готовность записи ещё раз.");
         Channel? added = null;
         long? watch = null;
         if (addChannel || follow)
@@ -51,7 +52,7 @@ internal sealed partial class CatalogStore
                 UpsertChannel(tx, author);
                 added = author;
             }
-            if (follow) watch = Follow(tx, author.Id, item.Playlist is { IsShorts: true } ? Playlist.ShortsId : null, DateTimeOffset.UtcNow);
+            if (follow) watch = Follow(tx, author.Id, item.Playlist is { IsChannelTab: true } tab ? tab.Id : null, DateTimeOffset.UtcNow);
         }
         InsertJob(tx, item.Video, root, item.Source, item.Playlist, JsonSerializer.Serialize(profile));
         tx.Commit();
